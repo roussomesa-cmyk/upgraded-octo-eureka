@@ -1581,13 +1581,12 @@ def main():
                         if os.path.exists(img_path):
                             os.remove(img_path)
 
-                if newly_done:
-                    # តារាងសង្ខេបតាមធីម (ដូចគំរូ) សម្រាប់ធីមដែល Approved គ្រប់ហើយ — ផ្ញើម្តងគត់
+                if not is_scheduled and not df_detail.empty:
+                    # តារាងសង្ខេបតាមធីម (ដូចគំរូ B10) — ផ្ញើគ្រប់ការងារទាំងអស់រាល់ល្ងាច
                     try:
                         sum_img = f"summary_{task_code}.png"
                         sum_df = build_task_summary_df(df_detail)
                         dfi.export(style_task_summary(sum_df, task_title).hide(axis="index"), sum_img, max_rows=-1)
-                        done_names = ", ".join(t for t, _ in newly_done)
                         _rem = {}
                         for _t in VALID_TEAMS:
                             _m = df_detail["Team"] == _t
@@ -1595,9 +1594,10 @@ def main():
                                 _r = int((df_detail.loc[_m, "Result"].astype(str).str.strip().str.lower() != "approved").sum())
                                 if _r:
                                     _rem[_t] = _r
+                        done_names = ", ".join(t for t in VALID_TEAMS if (df_detail["Team"] == t).any() and t not in _rem)
                         if _rem:
-                            cap = (f"{task_title}\n✅ ធីមធ្វើរួចហើយ: {done_names}\n"
-                                   f"⏳ ធីមនៅសល់: " + ", ".join(f"{t} ({n} Site)" for t, n in _rem.items()))
+                            cap = task_title + (f"\n✅ ធីមធ្វើរួចហើយ: {done_names}" if done_names else "") + \
+                                  "\n⏳ ធីមនៅសល់: " + ", ".join(f"{t} ({n} Site)" for t, n in _rem.items())
                         else:
                             cap = f"{task_title} — ✅ Approved គ្រប់ទាំងអស់ហើយ (គ្រប់ធីម)"
                         ok_sent = False
@@ -1779,6 +1779,32 @@ def main():
                         lines.append(f"• {team} {TEAM_TELEGRAM_MENTIONS.get(team, '')} ({TEAM_LEADERS[team]}): {result}/{target} ({percent}%)")
                     _txt = "\n".join(lines)
                     client.send_message(MAIN_GROUP_ID, _txt, parse_mode=None)
+                # របាយការណ៍ប្រជុំប្រចាំសប្តាហ៍ (តារាងរូបភាព + ការងារនៅសល់) — ផ្ញើរាល់សប្តាហ៍ចូល Main Group
+                try:
+                    wk = min(current_week, DEFAULT_WEEKS)
+                    mrows, ranked = [], []
+                    for team in VALID_TEAMS:
+                        its = team_rows.get(team, [])
+                        mt = sum(int(i.get("Total", 0) or 0) for i in its)
+                        md = sum(int(i.get("Cum", 0) or 0) for i in its)
+                        wt, wr, wp = current_week_team_progress(its, current_week)
+                        ranked.append((pct(md, mt), team, mt, md, wt, wr, wp))
+                    ranked.sort(reverse=True)
+                    for n, (mp, team, mt, md, wt, wr, wp) in enumerate(ranked, 1):
+                        mrows.append({"No.": n, "Team": team, "Leader": TEAM_LEADERS[team], "Month Target": mt, "Approved": md,
+                                      "Remain": max(mt - md, 0), "Month %": f"{mp}%", f"Week {wk} Target": wt or "—",
+                                      f"Week {wk} Result": wr if wt else "—", f"Week {wk} %": f"{wp}%" if wt else "—"})
+                    mdf = pd.DataFrame(mrows)
+                    mimg = f"meeting_{today.isoformat()}.png"
+                    dfi.export(style_detail_table(mdf, f"Meeting Report — Week {wk} ({today:%d/%m/%Y})").hide(axis="index"), mimg, max_rows=-1)
+                    cap = [f"📋 របាយការណ៍ប្រជុំប្រចាំសប្តាហ៍ទី {wk} ({today:%d/%m/%Y})", "ការងារនៅសល់តាមធីម៖"]
+                    for team in VALID_TEAMS:
+                        left = team_left.get(team) or {}
+                        if left:
+                            cap.append(f"• {team}: " + ", ".join(f"{k} ({v})" for k, v in sorted(left.items())))
+                    send_with_caption(client, MAIN_GROUP_ID, mimg, "\n".join(cap)[:1000])
+                except Exception as e:
+                    print(f"⚠️ Meeting report failed: {e}")
                 warning_state["_sun_report"] = today.isoformat()
             except Exception as e:
                 print(f"⚠️ Sunday low-team report failed: {e}")
