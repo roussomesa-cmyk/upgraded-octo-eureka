@@ -1588,7 +1588,18 @@ def main():
                         sum_df = build_task_summary_df(df_detail)
                         dfi.export(style_task_summary(sum_df, task_title).hide(axis="index"), sum_img, max_rows=-1)
                         done_names = ", ".join(t for t, _ in newly_done)
-                        cap = f"{task_title} — ✅ Approved គ្រប់ហើយ: {done_names}"
+                        _rem = {}
+                        for _t in VALID_TEAMS:
+                            _m = df_detail["Team"] == _t
+                            if _m.any() and "Result" in df_detail.columns:
+                                _r = int((df_detail.loc[_m, "Result"].astype(str).str.strip().str.lower() != "approved").sum())
+                                if _r:
+                                    _rem[_t] = _r
+                        if _rem:
+                            cap = (f"{task_title}\n✅ ធីមធ្វើរួចហើយ: {done_names}\n"
+                                   f"⏳ ធីមនៅសល់: " + ", ".join(f"{t} ({n} Site)" for t, n in _rem.items()))
+                        else:
+                            cap = f"{task_title} — ✅ Approved គ្រប់ទាំងអស់ហើយ (គ្រប់ធីម)"
                         ok_sent = False
                         for chat_id in chat_ids:
                             if can_reach(chat_id) and send_with_caption(client, chat_id, sum_img, cap):
@@ -1766,7 +1777,8 @@ def main():
                              "សូមត្រៀមពន្យល់មូលហេតុ និងវិធានការកែលម្អ ក្នុងកិច្ចប្រជុំថ្ងៃច័ន្ទ៖"]
                     for team, result, target, percent in low:
                         lines.append(f"• {team} {TEAM_TELEGRAM_MENTIONS.get(team, '')} ({TEAM_LEADERS[team]}): {result}/{target} ({percent}%)")
-                    client.send_message(MAIN_GROUP_ID, "\n".join(lines), parse_mode=None)
+                    _txt = "\n".join(lines)
+                    client.send_message(MAIN_GROUP_ID, _txt, parse_mode=None)
                 warning_state["_sun_report"] = today.isoformat()
             except Exception as e:
                 print(f"⚠️ Sunday low-team report failed: {e}")
