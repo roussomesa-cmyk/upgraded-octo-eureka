@@ -292,11 +292,16 @@ def _gen_sources():
         return _GEN_CACHE["src"]
     gen, alt = {}, {}
     try:
-        fetch_csv(GEN_TAB)
-        for row in csv.reader(io.StringIO(_RAW_CSV.get(GEN_TAB, ""))):
+        _RAW_CSV.pop(GEN_TAB, None)
+        fetch_csv(GEN_TAB, _h0=True)          # headers=0 → ទទួលគ្រប់ជួរតាមលំដាប់ដើម (ក្បាលតារាងច្រើនជួរ/Merge)
+        _raw = _RAW_CSV.get(GEN_TAB, "")
+        for row in csv.reader(io.StringIO(_raw)):
             row = [c.strip() for c in row] + [""] * 19
-            if row[0] and row[0].startswith("CHA") and row[4]:
+            if row[0].upper().startswith("CHA") and row[4]:
                 gen[row[4].upper()] = row[:19]
+        print(f"[gen] tab '{GEN_TAB}': raw={len(_raw)} chars, machines={len(gen)}")
+        if not gen and _raw:
+            print("[gen] ជួរដំបូង:", _raw.splitlines()[:4])
     except Exception as e:
         print(f"⚠️ Generator tab: {e}")
     try:
@@ -328,6 +333,8 @@ def style_generator_table(df_team, title, df_all=None):
         k = ser.upper()
         seen.add(k)
         g = gen.get(k)
+        if g is None:                     # រកតាមឈ្មោះ Site បើ Serial មិនត្រូវ
+            g = next((x for x in gen.values() if x[1].upper() == str(r.get("Site name", "")).strip().upper() and x[0].upper() == team_us.upper()), None)
         a = alt.get(k)
         vals = list(g[:19]) if g else [team_us, r.get("Site name", ""), (a[2] if a else ""), (a[3] if a else ""), ser] + [""] * 14
         vals[0], vals[1], vals[4] = team_us, r.get("Site name", "") or vals[1], ser
@@ -337,6 +344,7 @@ def style_generator_table(df_team, title, df_all=None):
     for k, g in gen.items():          # ម៉ាស៊ីនក្នុង Generator ដែលមិនមានក្នុង A2 (ធីមដូចគ្នា)
         if k not in seen and g[0].upper() == team_us.upper():
             rows.append(list(g[:19]))
+    print(f"[gen] {team_code}: rows={len(rows)}, matched-in-Generator={sum(1 for x in rows if x[7] != '' or x[8] != '')}")
     out = pd.DataFrame(rows, columns=cols).fillna("")
     for c in cols:
         out[c] = out[c].map(lambda v: "" if str(v).strip().lower() in ("nan", "none", "0", "0.0") else v)
