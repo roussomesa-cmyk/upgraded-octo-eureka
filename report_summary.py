@@ -50,20 +50,32 @@ TEAM_TELEGRAM_MENTIONS = {
 }
 
 def get_start_date(today):
-    """ថ្ងៃច័ន្ទដំបូងនៃខែ (ស្វ័យប្រវត្តិ) មិនបាច់កំណត់ខែ។ START_DATE (env) ប្រើបានបើចង់បង្ខំ។"""
+    """ថ្ងៃច័ន្ទដំបូងនៃខែ តាមច្បាប់ "ថ្ងៃព្រហស្បតិ៍": សប្តាហ៍ (ច័ន្ទ–អាទិត្យ) ជារបស់ខែដែលមានថ្ងៃព្រហស្បតិ៍នៃសប្តាហ៍នោះ។
+    ឧ. 30/11–6/12/2026 = សប្តាហ៍ទី 1 ខែធ្នូ។ START_DATE (env) ប្រើបានបើចង់បង្ខំ។"""
     override = (os.environ.get("START_DATE") or "").strip()
     if override:
         return datetime.strptime(override, "%Y-%m-%d").date()
 
-    def first_monday(y, m):
+    def month_start(y, m):
         d = date(y, m, 1)
-        return d + timedelta(days=(7 - d.weekday()) % 7)
+        first_thu = d + timedelta(days=(3 - d.weekday()) % 7)
+        return first_thu - timedelta(days=3)
 
-    start = first_monday(today.year, today.month)
+    start = month_start(today.year, today.month)
     if today < start:
         y, m = (today.year - 1, 12) if today.month == 1 else (today.year, today.month - 1)
-        start = first_monday(y, m)
+        start = month_start(y, m)
+    else:
+        ny, nm = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
+        nxt = month_start(ny, nm)
+        if today >= nxt:          # ថ្ងៃចុងខែដែលសប្តាហ៍នោះជារបស់ខែក្រោយ
+            start = nxt
     return start
+
+
+def get_report_month(today):
+    """លេខខែរបស់របាយការណ៍ (M11, M12…) = ខែនៃថ្ងៃព្រហស្បតិ៍ក្នុងសប្តាហ៍ទី 1"""
+    return (get_start_date(today) + timedelta(days=3)).month
 
 DEFAULT_WEEKS = 4
 # Task ដែលមិនទាន់មាន Chat ID ក្នុង Sheet៖ ប្រើក្រុមរបស់ Task ផ្សេង ឬ Main Group បណ្តោះអាសន្ន
@@ -1362,6 +1374,56 @@ def clean_session(raw, name="TELEGRAM_SESSION"):
     return s
 
 
+def build_month_report(team_rows, site_team, site_open, today):
+    """Report សរុបខែ: ការងារ (Target/Approved/Remain) + WO Close តាមធីម → (រូប, caption)"""
+    rows = []
+    tot_t = tot_a = 0
+    for team in VALID_TEAMS:
+        t = sum(int(i.get("Total", 0) or 0) for i in team_rows.get(team, []))
+        a = sum(int(i.get("Cum", 0) or 0) for i in team_rows.get(team, []))
+        tot_t += t; tot_a += a
+        rows.append({"Team": team, "Leader": TEAM_LEADERS.get(team, ""), "Work Target": t, "Approved": a,
+                     "Remain": max(t - a, 0), "Work %": f"{pct(a, t)}%", "WO Total": 0, "WO Closed": 0, "WO Not close": 0})
+    wo_pend = {t: [] for t in VALID_TEAMS + ["Other"]}
+    wo = fetch_csv(WO_TAB)
+    if wo is not None and not wo.empty and "Group task" in wo.columns and "7 Code" in wo.columns:
+        stcol = "Check status close WO" if "Check status close WO" in wo.columns else "WO Status"
+        idx = {r["Team"]: r for r in rows}
+        other = {"Team": "Other", "Leader": "(មិនមានក្នុងបញ្ជីធីម)", "Work Target": 0, "Approved": 0, "Remain": 0, "Work %": "—",
+                 "WO Total": 0, "WO Closed": 0, "WO Not close": 0}
+        for _, w in wo.iterrows():
+            task = str(w["Group task"]).strip().upper()
+            m = re.search(r"(CHA\w*\d+)\s*$", str(w["7 Code"]).strip().upper())
+            site = m.group(1) if m else str(w["7 Code"]).strip().upper()
+            if not site or site == "NAN":
+                continue
+            team = site_team.get((task, site)) or next((t for (k, s_), t in site_team.items() if s_ == site), None)
+            row = idx.get(team, other)
+            closed = str(w[stcol]).strip().casefold() in ("closed", "close", "close over")
+            row["WO Total"] += 1
+            row["WO Closed" if closed else "WO Not close"] += 1
+            if not closed:
+                wo_pend[team if team in idx else "Other"].append(f"{task} {site}")
+        rows.append(other)
+    df = pd.DataFrame(rows)
+    tot = {"Team": "TOTAL", "Leader": "", "Work Target": df["Work Target"].sum(), "Approved": df["Approved"].sum(),
+           "Remain": df["Remain"].sum(), "Work %": f"{pct(tot_a, tot_t)}%", "WO Total": df["WO Total"].sum(),
+           "WO Closed": df["WO Closed"].sum(), "WO Not close": df["WO Not close"].sum()}
+    df = pd.concat([df, pd.DataFrame([tot])], ignore_index=True)
+    img = f"month_report_{today:%Y-%m}.png"
+    dfi.export(style_detail_table(df, f"Report {today:%m/%Y} — Work & WO Close").hide(axis="index"), img, max_rows=-1)
+    cap = [f"📋 Report ខែ {today:%m/%Y} — ការងារ និង WO Close",
+           f"ការងារ: Approved {tot['Approved']}/{tot['Work Target']} ({tot['Work %']}) នៅសល់ {tot['Remain']} Site",
+           f"WO: Close {tot['WO Closed']}/{tot['WO Total']} នៅសល់ {tot['WO Not close']} WO"]
+    if site_open:
+        cap.append("ការងារនៅសល់៖")
+        cap += [f"• {t} {k} {s_}" for t, k, s_ in site_open]
+    if any(wo_pend.values()):
+        cap.append("WO មិនទាន់ Close៖")
+        cap += [f"• {t}: " + ", ".join(v) for t, v in wo_pend.items() if v]
+    return img, "\n".join(cap)
+
+
 def main():
     api_id_raw = os.environ.get("TELEGRAM_API_ID")
     api_hash = os.environ.get("TELEGRAM_API_HASH")
@@ -1482,6 +1544,8 @@ def main():
     team_rows = {team: [] for team in VALID_TEAMS}
     tally = new_tally()
     team_left = {team: {} for team in VALID_TEAMS}   # {team: {task: Site មិនទាន់ Approved}} សម្រាប់លិខិតប្រចាំខែ
+    site_team = {}       # {(task, site): team} សម្រាប់ Report សរុបខែ (WO ក្នុងធីម)
+    site_open = []       # [(team, task, site)] Site មិនទាន់ Approved
 
     delivery = {}        # code -> {"groups": [...], "sent": n, "failed": n, "no_rows": bool, "fetch_failed": bool}
     unmapped_with_rows = []
@@ -1623,6 +1687,10 @@ def main():
                     df_team = df_clean_task[df_clean_task["Team"] == team].copy()
 
                     if not df_team.empty and "Site name" in df_task.columns:
+                        for _s, _r in zip(df_team["Site name"].astype(str).str.strip().str.upper(), df_team["Result"].fillna("").astype(str).str.strip().str.casefold()):
+                            site_team[(str(task_code).strip().upper(), _s)] = team
+                            if _r != "approved":
+                                site_open.append((team, str(task_code).strip(), _s))
                         groups = split_sites_into_weeks(df_team, task_code)
                         _left = sum(len(w) for w in groups.values()) - sum(approved_count(w) for w in groups.values())
                         if _left > 0:
@@ -1687,7 +1755,7 @@ def main():
             # បង្កើតនិងផ្ញើរូបភាពតារាង Weekly Report
             title = f"Weekly Report {team} — Week {min(current_week, DEFAULT_WEEKS)}"
             image_path = f"team_summary_{team}.png"
-            dfi.export(style_detail_table(weekly_team_table(items, get_start_date(today).month, current_week), title).hide(axis="index"), image_path, max_rows=-1)
+            dfi.export(style_detail_table(weekly_team_table(items, get_report_month(today), current_week), title).hide(axis="index"), image_path, max_rows=-1)
             send_with_caption(client, team_chat_id, image_path, f"{title}")
 
             # ពិនិត្យភាគរយសប្តាហ៍បច្ចុប្បន្ន ប្រសិនបើក្រោម 50% ផ្ញើសារ Tag រំលឹក
@@ -1817,6 +1885,25 @@ def main():
             if mpath and send_with_caption(client, MAIN_GROUP_ID, mpath,
                                            f"⚠️ សេចក្តីព្រាងលិខិតព្រមានប្រចាំខែ {today:%B %Y} (ការងារមិនចប់ក្នុងខែ រុញទៅខែក្រោយ)"):
                 warning_state["_monthly_sent"] = today.strftime("%Y-%m")
+
+    # ៥. Report សរុបខែ (ការងារ + WO Close) ចូល Main Group៖ ល្ងាចថ្ងៃចុងខែ ឬបង្ខំដោយ MONTH_REPORT=1
+    try:
+        _force_m = (os.environ.get("MONTH_REPORT") or "").strip() in ("1", "true", "True")
+        _m_end = (today + timedelta(days=1)).day == 1 and os.environ.get("EVENT_ACTION") == "daily-report-evening"
+        if (_force_m or _m_end) and (_force_m or warning_state.get("_month_report") != today.strftime("%Y-%m")):
+            _img, _cap = build_month_report(team_rows, site_team, site_open, today)
+            _head, _, _body = _cap.partition("\n\n")
+            _lines = _cap.split("\n")
+            _short = "\n".join(_lines[:3])
+            _rest = "\n".join(_lines[3:])
+            if send_with_caption(client, MAIN_GROUP_ID, _img, _short):
+                if _rest:
+                    for _i in range(0, len(_rest), 3500):
+                        client.send_message(MAIN_GROUP_ID, _rest[_i:_i + 3500], parse_mode=None)
+                if not _force_m:
+                    warning_state["_month_report"] = today.strftime("%Y-%m")
+    except Exception as e:
+        print(f"⚠️ Month report failed: {e}")
 
     if is_scheduled:
         warning_state["_last_run"] = today.isoformat()
