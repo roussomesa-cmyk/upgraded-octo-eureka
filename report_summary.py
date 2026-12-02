@@ -970,7 +970,7 @@ def collect_wo_open(task_codes):
     wo["_task"] = wo["Group task"].astype(str).str.strip().str.upper()
     wo["_site"] = wo["7 Code"].astype(str).str.strip().str.upper()
     wo["_st"] = wo[stcol].astype(str).str.strip().str.casefold()
-    wo = wo[(wo["_site"] != "") & (wo["_site"] != "NAN") & ~wo["_st"].isin(["closed", "close", "close over", "nan", ""])]
+    wo = wo[(wo["_site"] != "") & (wo["_site"] != "NAN") & ~wo["_st"].isin(["closed", "close", "close over", "closed over", "over", "nan", ""])]
     # "Close Over" = បានបិទហើយ (ហួសកំណត់) → មិនរំលឹក; Pending/FT assigned/FT completed... = មិនទាន់ Close
     if wo.empty:
         return out
@@ -1399,7 +1399,7 @@ def build_month_report(team_rows, site_team, site_open, today):
                 continue
             team = site_team.get((task, site)) or next((t for (k, s_), t in site_team.items() if s_ == site), None)
             row = idx.get(team, other)
-            closed = str(w[stcol]).strip().casefold() in ("closed", "close", "close over")
+            closed = str(w[stcol]).strip().casefold() in ("closed", "close", "close over", "closed over", "over")
             row["WO Total"] += 1
             row["WO Closed" if closed else "WO Not close"] += 1
             if not closed:
