@@ -1714,11 +1714,6 @@ def main():
                             if _dkey in _ad["keys"]:
                                 _ad["keys"].remove(_dkey)                   # មានការងារថ្មីមិនទាន់ធ្វើ → ចាប់ផ្តើមផ្ញើវិញ
                         styled_detail = None
-                        if str(task_code).strip().upper() == "A2":
-                            try:
-                                styled_detail = style_generator_table(df_single_team, f"{task_title} ({team})" + ("" if is_scheduled else " — All data"), df_all=df_task)
-                            except Exception as e:
-                                print(f"⚠️ A2 generator table failed ({team}): {e}")
                         if styled_detail is None:
                             styled_detail = style_pending_table(df_single_team, f"{task_title} ({team})" + ("" if is_scheduled else " — All data"))
                         img_path = f"detail_{task_code}_{team}.png"
@@ -1741,6 +1736,30 @@ def main():
                                 info["failed"] += 1
                         if os.path.exists(img_path):
                             os.remove(img_path)
+
+                        # A2: បន្ថែមតារាងម៉ាស៊ីន (Generator) រួមជាមួយ A2 តែ 3 ថ្ងៃម្តងក្នុងមួយធីម — បង្ហាញតែម៉ាស៊ីនមិនទាន់ Approved
+                        if str(task_code).strip().upper() == "A2":
+                            try:
+                                _gs = warning_state.setdefault("_gen_sent", {})
+                                _last = _gs.get(team)
+                                _due = (not _last) or (today - date.fromisoformat(_last)).days >= 3
+                                _pend = df_single_team[~df_single_team["Result"].fillna("").astype(str).str.strip().str.casefold().eq("approved")]
+                                if _due and not _pend.empty:
+                                    _sty = style_generator_table(_pend, f"{task_title} ({team}) — Generator material", df_all=df_task)
+                                    if _sty is not None:
+                                        _gimg = f"generator_{team}.png"
+                                        dfi.export(_sty.hide(axis="index"), _gimg, max_rows=-1)
+                                        _gcap = f"🔧 សម្ភារៈម៉ាស៊ីន (Generator) {team} — នៅសល់ {len(_pend)} ម៉ាស៊ីនមិនទាន់ Approved"
+                                        _gok = False
+                                        for chat_id in chat_ids:
+                                            if can_reach(chat_id) and send_with_caption(client, chat_id, _gimg, _gcap):
+                                                _gok = True
+                                        if _gok:
+                                            _gs[team] = today.isoformat()
+                                        if os.path.exists(_gimg):
+                                            os.remove(_gimg)
+                            except Exception as e:
+                                print(f"⚠️ A2 generator table failed ({team}): {e}")
 
                 if not is_scheduled and not df_detail.empty:
                     # តារាងសង្ខេបតាមធីម (ដូចគំរូ B10) — ផ្ញើគ្រប់ការងារទាំងអស់រាល់ល្ងាច
