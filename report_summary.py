@@ -272,6 +272,96 @@ def build_task_summary_df(df_all):
     return pd.DataFrame([total] + rows, columns=cols)
 
 
+GEN_TAB = os.environ.get("GEN_TAB", "Generator")   # Tab ម៉ាស៊ីន + សម្ភារៈ (Team, Site, Vendor, Model, Serial, Power …) + allteam ជួរ F:I (Serial, Site, Team, Vendor_Model)
+GEN_COLS = [("", "Team", "ធីម"), ("", "Site name", "ឈ្មោះសាយ"), ("", "Vendor", "ឈ្មោះម៉ាស៊ីន"), ("", "Model", "ម៉ូឌែលម៉ាស៊ីន"),
+            ("", "Serial", "ស៊េរីលេខម៉ាស៊ីន"), ("", "Power (KVA)", "KVR"), ("", "Fuel type", "ប្រភេទឥន្ធនៈ"),
+            ("", "Total Time run", "ម៉ោងសរុប"),
+            ("Case A1/B1", "Change Oil (litre)", "ប្តូរប្រេងបាត"), ("Case A1/B1", "Clean Air filter (time)", "សំអាតម្រងខ្យល់"),
+            ("Case A1/B1", "Clean generator (time)", "សំអាតម៉ាស៊ីន"), ("Case A1/B1", "Fabric (kg)", "ក្រណាត់"), ("Case A1/B1", "Soap (kg)", "សាប៊ូ"),
+            ("Case A2/B2", "Change Oil filter (pcs)", "ប្តូរម្រងប្រេងបាត"), ("Case A2/B2", "Change Fuel filter (pcs)", "ប្តូរម្រងប្រេងឥន្ធនៈ"),
+            ("Case A2/B2", "Change Carbon brush", "ប្តូរដុំផ្សែងម៉ាស៊ីន"),
+            ("Case A3/B3", "Change Air filter (pcs)", "ប្តូរម្រងខ្យល់"), ("Case A3/B3", "Coolant (lit)", "ប្តូរទឹកត្រជាក់"),
+            ("Other", "Gasoline/Diesel running test (Lit)", "ប្រេងសាំង/ម៉ាស៊ូត សម្រាប់តេសម៉ាស៊ីន")]
+GEN_YELLOW = {"Change Oil (litre)", "Change Oil filter (pcs)", "Change Fuel filter (pcs)", "Change Carbon brush", "Change Air filter (pcs)", "Coolant (lit)"}
+_GEN_CACHE = {}
+
+
+def _gen_sources():
+    """(Generator ទាំងអស់ {serial: [19 ជួរ]}, allteam F:I {serial: (site, team, vendor, model)}) — អានជួរដើម មិនពឹងលើក្បាលតារាង"""
+    if "src" in _GEN_CACHE:
+        return _GEN_CACHE["src"]
+    gen, alt = {}, {}
+    try:
+        fetch_csv(GEN_TAB)
+        for row in csv.reader(io.StringIO(_RAW_CSV.get(GEN_TAB, ""))):
+            row = [c.strip() for c in row] + [""] * 19
+            if row[0] and row[0].startswith("CHA") and row[4]:
+                gen[row[4].upper()] = row[:19]
+    except Exception as e:
+        print(f"⚠️ Generator tab: {e}")
+    try:
+        fetch_csv("allteam")
+        for row in csv.reader(io.StringIO(_RAW_CSV.get("allteam", ""))):
+            row = [c.strip() for c in row] + [""] * 9
+            ser, site, team, vm = row[5], row[6], row[7], row[8]
+            if ser and team.startswith("CHA-T") and not vm.lower().startswith("don"):
+                ven, _, mod = vm.partition("_")
+                alt[ser.upper()] = (site, team, ven, mod)
+    except Exception as e:
+        print(f"⚠️ allteam F:I: {e}")
+    _GEN_CACHE["src"] = (gen, alt)
+    return gen, alt
+
+
+def style_generator_table(df_team, title, df_all=None):
+    """តារាង A2 តាមគំរូសម្ភារៈម៉ាស៊ីន។ ផ្សំ Tab Generator + allteam F:I ដើម្បីចាប់ម៉ាស៊ីនគ្រប់ (រួមទាំងដែលមិនមានក្នុង Generator)។ None បើគ្មានទិន្នន័យ"""
+    gen, alt = _gen_sources()
+    sercol = next((c for c in df_team.columns if "Q'ty" in str(c)), None)
+    if (not gen and not alt) or sercol is None:
+        return None
+    cols = [c for _, c, _k in GEN_COLS]
+    team_code = str(df_team["Team"].iloc[0]).strip()
+    team_us = team_code.replace("-", "_")
+    rows, seen = [], set()
+    for _, r in df_team.iterrows():
+        ser = str(r[sercol]).strip()
+        k = ser.upper()
+        seen.add(k)
+        g = gen.get(k)
+        a = alt.get(k)
+        vals = list(g[:19]) if g else [team_us, r.get("Site name", ""), (a[2] if a else ""), (a[3] if a else ""), ser] + [""] * 14
+        vals[0], vals[1], vals[4] = team_us, r.get("Site name", "") or vals[1], ser
+        rows.append(vals)
+    if df_all is not None and sercol in df_all.columns:
+        seen |= set(df_all[sercol].astype(str).str.strip().str.upper())   # ម៉ាស៊ីនដែល A2 ចាត់ឱ្យធីមផ្សេងរួចហើយ
+    for k, g in gen.items():          # ម៉ាស៊ីនក្នុង Generator ដែលមិនមានក្នុង A2 (ធីមដូចគ្នា)
+        if k not in seen and g[0].upper() == team_us.upper():
+            rows.append(list(g[:19]))
+    out = pd.DataFrame(rows, columns=cols).fillna("")
+    for c in cols:
+        out[c] = out[c].map(lambda v: "" if str(v).strip().lower() in ("nan", "none", "0", "0.0") else v)
+        if c not in ("Serial", "Site name"):
+            out[c] = out[c].map(lambda v: (f"{float(v):g}" if str(v).replace(".", "", 1).isdigit() else v))
+    kh = pd.DataFrame([[k for _, _c, k in GEN_COLS]], columns=cols)
+    out = pd.concat([kh, out], ignore_index=True)
+    out.columns = pd.MultiIndex.from_tuples([(grp, c) for grp, c, _k in GEN_COLS])
+
+    def hl(data):
+        st = pd.DataFrame("", index=data.index, columns=data.columns)
+        st.iloc[0, :] = "background-color:#92D050;font-weight:bold;text-align:center"
+        for (grp, c) in data.columns:
+            if c in GEN_YELLOW:
+                st.loc[data[(grp, c)].astype(str).str.strip() != "", (grp, c)] = "background-color:#FFFF00"
+        st.loc[st.index[0], :] = "background-color:#92D050;font-weight:bold;text-align:center"
+        return st
+    sty = out.style.apply(hl, axis=None).set_caption(title).set_table_styles([
+        COMMON_CAPTION_STYLE,
+        {"selector": "th", "props": [("background-color", "#369388"), ("color", "white"), ("border", "1px solid black"), ("text-align", "center"), ("font-size", "11px")]},
+        {"selector": "td", "props": [("border", "1px solid black"), ("padding", "4px 6px"), ("font-size", "12px"), ("text-align", "center")]},
+        {"selector": "", "props": [("border-collapse", "collapse")]}])
+    return sty
+
+
 def style_task_summary(df, title):
     styler = df.style.set_caption(title).set_table_styles([
         COMMON_CAPTION_STYLE,
@@ -1623,7 +1713,14 @@ def main():
                                 continue
                             if _dkey in _ad["keys"]:
                                 _ad["keys"].remove(_dkey)                   # មានការងារថ្មីមិនទាន់ធ្វើ → ចាប់ផ្តើមផ្ញើវិញ
-                        styled_detail = style_pending_table(df_single_team, f"{task_title} ({team})" + ("" if is_scheduled else " — All data"))
+                        styled_detail = None
+                        if str(task_code).strip().upper() == "A2":
+                            try:
+                                styled_detail = style_generator_table(df_single_team, f"{task_title} ({team})" + ("" if is_scheduled else " — All data"), df_all=df_task)
+                            except Exception as e:
+                                print(f"⚠️ A2 generator table failed ({team}): {e}")
+                        if styled_detail is None:
+                            styled_detail = style_pending_table(df_single_team, f"{task_title} ({team})" + ("" if is_scheduled else " — All data"))
                         img_path = f"detail_{task_code}_{team}.png"
                         dfi.export(styled_detail.hide(axis="index"), img_path, max_rows=-1)
 
