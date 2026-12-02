@@ -16,6 +16,10 @@ on:
         description: 'ផ្ញើរំលឹកការងារមិនទាន់ធ្វើឥឡូវ (ដាក់ 1 = ផ្ញើភ្លាម មិនរត់របាយការណ៍)'
         required: false
         default: '0'
+      month_report:
+        description: 'Report សរុបខែ (ការងារ + WO Close) ចូល Main Group ភ្លាម (ដាក់ 1 = ផ្ញើ)'
+        required: false
+        default: '0'
       announce:
         description: 'សារប្រកាសចូល Main Group (ទុកទទេ = ផ្ញើរបាយការណ៍ធម្មតា)'
         required: false
@@ -75,6 +79,7 @@ jobs:
           EVENT_ACTION: ${{ github.event.action }}
           ANNOUNCE: ${{ github.event.inputs.announce }}
           FORCE_LATE: ${{ github.event.inputs.force_late }}
+          MONTH_REPORT: ${{ github.event.inputs.month_report }}
           SEND_AT: '08:00'   # ម៉ោងផ្ញើ (ម៉ោងកម្ពុជា) — សម្រាប់ដំណើរការតាម schedule ប៉ុណ្ណោះ
           # START_DATE ត្រូវលុបចេញ: ស្គ្រីបគណនាសប្តាហ៍ស្វ័យប្រវត្តិ
         run: python report_summary.py
