@@ -1636,6 +1636,10 @@ def main():
         if 0 < wait_s <= 90 * 60:
             print(f"ℹ️ Waiting {int(wait_s)}s until {send_at} (Cambodia time) before sending")
             time.sleep(wait_s)
+        elif wait_s > 90 * 60 and os.environ.get("FORCE_RESEND") != "1":
+            # ដំណើរការស្វ័យប្រវត្តិមុនម៉ោងពេក (ឧ. GitHub cron ពេលយប់) → រំលង កុំផ្ញើរំខានធីមពេលយប់
+            print(f"ℹ️ Too early (now {now:%H:%M}, SEND_AT {send_at}) — skip, ផ្ញើនៅ run ក្រោយ")
+            return
         else:
             print(f"ℹ️ Not waiting (now {now:%H:%M}, SEND_AT {send_at}) — sending immediately")
 
