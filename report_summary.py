@@ -817,10 +817,25 @@ def master_reasons(code):
     return out
 
 
+def _norm_site_code(v):
+    """CHA0198 = CHA198 (ដកលេខ 0 នៅមុខលេខ)"""
+    m = re.match(r"^([A-Z_]+?)0*(\d+)$", str(v).strip().upper())
+    return f"{m.group(1)}{int(m.group(2))}" if m else str(v).strip().upper()
+
+
+class _SiteDict(dict):
+    """{Site → អ្នកកាន់} ស្វែងរកបានទាំង CHA0198 និង CHA198"""
+    def get(self, k, default=None):
+        v = dict.get(self, k)
+        if v is None:
+            v = dict.get(self, _norm_site_code(k))
+        return default if v is None else v
+
+
 def site_staff_map():
     """{កូដ Site → ឈ្មោះអ្នកកាន់ Site} ពី Tab allteam ជួរ Q:U (Q=site name, R=Code, S=Mether, T=Staff, U=Team)"""
     url = f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/gviz/tq?tqx=out:csv&sheet=allteam"
-    out = {}
+    out = _SiteDict()
     try:
         res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=60)
         if res.status_code != 200:
@@ -828,13 +843,16 @@ def site_staff_map():
             return out
         res.encoding = "utf-8"
         for row in csv.reader(io.StringIO(res.text)):
-            if len(row) < 21:
+            if len(row) < 20:
                 continue
+            row = row + [""] * (21 - len(row))
             q, code, staff = row[16].strip(), row[17].strip(), row[19].strip()
             if staff and code and code.lower() != "code":
                 out[code.upper()] = staff
+                out.setdefault(_norm_site_code(code), staff)
                 if q:
                     out.setdefault(q.upper(), staff)
+                    out.setdefault(_norm_site_code(q), staff)
     except requests.RequestException as e:
         print(f"⚠️ allteam: {e}")
     return out
@@ -1061,6 +1079,11 @@ def process_dm_replies(client, team_chat_mapping, warning_state, today):
 def collect_wo_open(task_codes):
     """Site ដែល Approved ហើយ តែ WO (Tab CHA) មិនទាន់ Close → {team: [ {task, site, wo, status, ft, site_staff} ]}"""
     out = {t: [] for t in VALID_TEAMS}
+
+    def _ns(v):   # CHA0198 = CHA198 (ជួរ Site ក្នុង Tab Task និង Tab WO សរសេរមិនដូចគ្នា)
+        m = re.match(r"^([A-Z_]+?)0*(\d+)$", str(v).strip().upper())
+        return f"{m.group(1)}{int(m.group(2))}" if m else str(v).strip().upper()
+
     wo = fetch_csv(WO_TAB)
     if wo is None or wo.empty or "7 Code" not in wo.columns or "Group task" not in wo.columns:
         print(f"⚠️ Tab {WO_TAB}: រកជួរ 'Group task' / '7 Code' មិនឃើញ")
@@ -1068,7 +1091,7 @@ def collect_wo_open(task_codes):
     stcol = "Check status close WO" if "Check status close WO" in wo.columns else "WO Status"
     wo = wo.copy()
     wo["_task"] = wo["Group task"].astype(str).str.strip().str.upper()
-    wo["_site"] = wo["7 Code"].astype(str).str.strip().str.upper()
+    wo["_site"] = wo["7 Code"].astype(str).map(_ns)
     wo["_st"] = wo[stcol].astype(str).str.strip().str.casefold()
     wo = wo[(wo["_site"] != "") & (wo["_site"] != "NAN") & ~wo["_st"].isin(["closed", "close", "close over", "closed over", "over", "nan", ""])]
     # "Close Over" = បានបិទហើយ (ហួសកំណត់) → មិនរំលឹក; Pending/FT assigned/FT completed... = មិនទាន់ Close
@@ -1087,13 +1110,13 @@ def collect_wo_open(task_codes):
         df = df[df["Team"].isin(VALID_TEAMS)]
         isap = df["Result"].fillna("").astype(str).str.strip().str.casefold().eq("approved")
         # Site ត្រូវ Approved គ្រប់ជួរ (Site មានច្រើនជួរ ប្រសិនបើមានជួរណាមិនទាន់ Approved → WO នៅបើកត្រឹមត្រូវ មិនរំលឹក)
-        df = df.assign(_ok=isap, _s=df["Site name"].astype(str).str.strip().str.upper())
+        df = df.assign(_ok=isap, _s=df["Site name"].astype(str).map(_ns))
         full = df.groupby("_s")["_ok"].all()
         info = {}
         for _, r in df[df["_ok"]].iterrows():
             site = _clean(r.get("Site name", ""))
-            if site and full.get(site.upper(), False):
-                info[site.upper()] = (r["Team"], site_staff.get(site.upper()) or (_clean(r.get("Name staff", "")) if "Name staff" in df.columns else ""))
+            if site and full.get(_ns(site), False):
+                info[_ns(site)] = (r["Team"], site_staff.get(site.upper()) or (_clean(r.get("Name staff", "")) if "Name staff" in df.columns else ""))
         # CHA_SOS_TEAMxx = Site ក្លែងសម្រាប់ម៉ាស៊ីនបម្រុង: WO ទាំងអស់ប្រើ 7 Code ដូចគ្នា → ផ្គូផ្គងតាម Serial ក្នុង WO Name "(A2.203) 21-254500355"
         # ជាមួយជួរ A2 (ជួរ "Q'ty task/Local task") ហើយត្រូវ Approved ជួរនោះផ្ទាល់ ទើបរំលឹក
         _qc = "Q'ty task/Local task"
@@ -1114,7 +1137,7 @@ def collect_wo_open(task_codes):
                 hit = info.get(w["_site"])
             if not hit:
                 continue
-            out[hit[0]].append({"task": code, "site": w["_site"], "wo": _clean(w.get("WO code", "")),
+            out[hit[0]].append({"task": code, "site": _clean(w.get("7 Code", "")).upper(), "wo": _clean(w.get("WO code", "")),
                                 "status": _clean(w.get(stcol, "")), "ft": _clean(w.get("FT", "")), "site_staff": hit[1]})
     return out
 
@@ -1823,20 +1846,22 @@ def battery_pending_by_team(ws):
     return out
 
 
+BATTERY_CRONS = ("35 4 * * *", "50 4 * * *", "35 9 * * *", "50 9 * * *")   # ត្រូវតាម main.yml (UTC)
+
+
 def run_battery_reminders(client, team_chat_mapping, warning_state, today, now):
     """មិនសិនមេធីមក្នុងគ្រុបធីម ម៉ោង 11:35 និង 16:35 បើមាន Site មិនទាន់ដាក់អាគុយ (ដល់ 20/12/2026)"""
     if today > date(2026, 12, 20) or not BATTERY_GROUP_ID:
         return
-    slot = next((h for h in (11, 16) if now.hour == h), None)
-    if slot is None:
+    mins = now.hour * 60 + now.minute
+    # 11:35–13:30 = ជុំព្រឹក, 16:35–18:30 = ជុំល្ងាច (GitHub cron អាចយឺត → ផ្ញើពេលរត់ដំបូងក្នុងចន្លោះនេះ ម្តងក្នុងមួយជុំ)
+    slot = 11 if 11 * 60 + 35 <= mins < 13 * 60 + 30 else 16 if 16 * 60 + 35 <= mins < 18 * 60 + 30 else None
+    if slot is None and os.environ.get("FORCE_RESEND") != "1":
         return
+    slot = slot or 11
     key = f"_battery_remind_{today.isoformat()}_{slot}"
     if warning_state.get(key) and os.environ.get("FORCE_RESEND") != "1":
         return
-    if now.minute < 35:
-        wait_s = (now.replace(minute=35, second=0, microsecond=0) - now).total_seconds()
-        print(f"ℹ️ Battery reminder: រង់ចាំ {int(wait_s)}s ដល់ {slot}:35")
-        time.sleep(wait_s)
     ws = get_or_create_worksheet(get_gspread_client().open_by_key(SPREADSHEET_ID), BATTERY_SHEET_TAB, BATTERY_SHEET_HEADERS)
     pending = battery_pending_by_team(ws)
     for team, sites in pending.items():
@@ -1998,6 +2023,20 @@ def main():
             except Exception as e:
                 print(f"⚠️ get_dialogs failed: {e}")
             run_battery_request(client)
+        return
+
+    if os.environ.get("SCHEDULE_CRON", "").strip() in BATTERY_CRONS:   # GitHub schedule 11:35 / 16:35 (ម៉ោងកម្ពុជា) = Battery តែប៉ុណ្ណោះ
+        with TelegramClient(StringSession(session_str), api_id, api_hash) as client:
+            try:
+                client.get_dialogs()
+            except Exception as e:
+                print(f"⚠️ get_dialogs failed: {e}")
+            try:
+                run_battery_request(client, report=False)              # ចាប់ Form ចូល Sheet
+                run_battery_reminders(client, team_chat_mapping, warning_state, today, now)
+            except Exception as e:
+                print(f"⚠️ Battery scheduled run failed: {e}")
+        save_warning_state(warning_state)
         return
 
     if os.environ.get("FORCE_LATE") == "1":   # Run workflow ដោយដៃ + ដាក់ force_late = 1 → ផ្ញើរំលឹកចុងខែភ្លាម (មិនរត់របាយការណ៍)
