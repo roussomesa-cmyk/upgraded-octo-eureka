@@ -1094,8 +1094,24 @@ def collect_wo_open(task_codes):
             site = _clean(r.get("Site name", ""))
             if site and full.get(site.upper(), False):
                 info[site.upper()] = (r["Team"], site_staff.get(site.upper()) or (_clean(r.get("Name staff", "")) if "Name staff" in df.columns else ""))
+        # CHA_SOS_TEAMxx = Site ក្លែងសម្រាប់ម៉ាស៊ីនបម្រុង: WO ទាំងអស់ប្រើ 7 Code ដូចគ្នា → ផ្គូផ្គងតាម Serial ក្នុង WO Name "(A2.203) 21-254500355"
+        # ជាមួយជួរ A2 (ជួរ "Q'ty task/Local task") ហើយត្រូវ Approved ជួរនោះផ្ទាល់ ទើបរំលឹក
+        _qc = "Q'ty task/Local task"
+        ser_map = {}
+        if _qc in df.columns:
+            for _, r in df.iterrows():
+                _sv = str(r.get(_qc, "")).strip().upper()
+                if _sv:
+                    ser_map[_sv] = (r["Team"], bool(r["_ok"]), _clean(r.get("Name staff", "")) if "Name staff" in df.columns else "")
         for _, w in sub.iterrows():
-            hit = info.get(w["_site"])
+            if str(w["_site"]).startswith("CHA_SOS"):
+                _m = re.search(r"\([A-Za-z]\d+\.\d+\)\s*(\S+)", str(w.get("WO Name", "")))
+                _sr = ser_map.get(_m.group(1).upper()) if _m else None
+                if not _sr or not _sr[1]:
+                    continue                     # ម៉ាស៊ីននេះមិនទាន់ Approved (ឬរកមិនឃើញ) → មិនរំលឹក
+                hit = (_sr[0], site_staff.get(w["_site"]) or _sr[2])
+            else:
+                hit = info.get(w["_site"])
             if not hit:
                 continue
             out[hit[0]].append({"task": code, "site": w["_site"], "wo": _clean(w.get("WO code", "")),
