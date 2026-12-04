@@ -20,6 +20,10 @@ on:
         description: 'Report សរុបខែ (ការងារ + WO Close) ចូល Main Group ភ្លាម (ដាក់ 1 = ផ្ញើ)'
         required: false
         default: '0'
+      battery_announce:
+        description: 'ផ្ញើសារស្តុកអាគុយ + Form ចូល Group Battery (ដាក់ 1 = ផ្ញើ)'
+        required: false
+        default: '0'
       announce:
         description: 'សារប្រកាសចូល Main Group (ទុកទទេ = ផ្ញើរបាយការណ៍ធម្មតា)'
         required: false
@@ -80,6 +84,9 @@ jobs:
           ANNOUNCE: ${{ github.event.inputs.announce }}
           FORCE_LATE: ${{ github.event.inputs.force_late }}
           MONTH_REPORT: ${{ github.event.inputs.month_report }}
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          BATTERY_GROUP_ID: ${{ secrets.BATTERY_GROUP_ID }}
+          SEND_BATTERY_ANNOUNCEMENT: ${{ github.event.inputs.battery_announce }}
           SEND_AT: '08:00'   # ម៉ោងផ្ញើ (ម៉ោងកម្ពុជា) — សម្រាប់ដំណើរការតាម schedule ប៉ុណ្ណោះ
           # START_DATE ត្រូវលុបចេញ: ស្គ្រីបគណនាសប្តាហ៍ស្វ័យប្រវត្តិ
         run: python report_summary.py
