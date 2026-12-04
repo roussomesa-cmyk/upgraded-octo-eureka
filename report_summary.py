@@ -1567,7 +1567,7 @@ SITE_EXPECTED_BATTERY = {
     "CHA425": ("CHA-T04", 100), "CHA314": ("CHA-T06", 35), "CHA541": ("CHA-T06", 35),
     "CHA313": ("CHA-T06", 35), "CHA201": ("CHA-T06", 35), "CHA169": ("CHA-T06", 35),
     "CHA235": ("CHA-T05", 90), "CHA020": ("CHA-T04", 35), "CHA227": ("CHA-T05", 45),
-    "CHA147": ("CHA-T05", 35), "CHA033": ("CHA-T05", 90), "CHA418": ("CHA-T05", 90),
+    "CHA147": ("CHA-T05", 35), "CHA033": ("CHA-T05", 90), "CHA418": ("CHA-T05", 100),
     "CHA295": ("CHA-T05", 35), "CHA577": ("CHA-T05", 90), "CHA296": ("CHA-T05", 90),
     "CHA047": ("CHA-T05", 90), "CHA531": ("CHA-T01", 45), "CHA539": ("CHA-T01", 90),
     "CHA0579": ("CHA-T04", 45), "CHA048": ("CHA-T05", 90), "CHA240": ("CHA-T05", 90),
@@ -1584,7 +1584,8 @@ SITE_EXPECTED_BATTERY = {
     "CHA184": ("CHA-T07", 35), "CHA103": ("CHA-T01", 100), "CHA253": ("CHA-T07", 45),
     "CHA250": ("CHA-T07", 45), "CHA182": ("CHA-T07", 72), "CHA565": ("CHA-T05", 35),
     "CHA550": ("CHA-T07", 35), "CHA432": ("CHA-T07", 90), "CHA251": ("CHA-T07", 45),
-    "CHA011": ("CHA-T07", 90), "CHA254": ("CHA-T07", 45), "CHA442": ("CHA-T04", 100),
+    "CHA011": ("CHA-T07", 90), "CHA254": ("CHA-T07", 45),
+    "CHA246": ("CHA-T05", 90),   # ទទួលអាគុយ 90Ah ពី CHA418 (ម៉ាស៊ីនប្តូរកន្លែង); CHA442 ដកចេញ → អាគុយ 100Ah ទៅ CHA418
 }
 
 
@@ -1597,9 +1598,14 @@ def _site_num(code):
 _SITE_EXPECTED_BY_NUM = {_site_num(k): v for k, v in SITE_EXPECTED_BATTERY.items()}
 
 
+# ឈ្មោះ Site ក្នុង Form ដែលត្រូវកែ (ទទេ = មិនកែ) ឧ. {"CHA999": "CHA123"}
+BATTERY_SITE_ALIAS = {}
+
+
 def norm_site(v):
     m = re.search(r"([A-Za-z]{2,5})\s*-?\s*0*(\d{1,4})", v or "")
-    return f"{m.group(1).upper()}{int(m.group(2)):03d}" if m else (v or "").strip().upper()
+    code = f"{m.group(1).upper()}{int(m.group(2)):03d}" if m else (v or "").strip().upper()
+    return BATTERY_SITE_ALIAS.get(code, code)
 
 
 _BAT_MODEL_KEYS = [  # (keyword → plan_amp) តាមឈ្មោះ Model ក្នុង Form
@@ -1740,6 +1746,8 @@ def send_battery_report(client, ws):
         n = _site_num(r[4])
         done[n] = (int(float(r[14])) if len(r) > 14 and r[14] else None, r[11], r[12])
     plan = {_site_num(k): v for k, v in SITE_EXPECTED_BATTERY.items()}
+    extra = sorted(f"CHA{n:03d}" for n in done if n not in plan)   # Site ក្រៅផែនការ
+    done = {n: v for n, v in done.items() if n in plan}
     used = {a: 0 for a in BATTERY_CLASS_STOCK}
     for n, (amp, _, _) in done.items():
         a = amp or (plan.get(n) or (None, None))[1]
@@ -1793,6 +1801,8 @@ def send_battery_report(client, ws):
         dfi.export(style_detail_table(tdet, f"{t} — Battery ថ្មី/ចាស់ ({ndone}/{len(tdet)}) — {today:%d/%m/%Y}").hide(axis="index"), name, max_rows=-1)
         paths.append(name)
     cap = f"🔋 របាយការណ៍ប្តូរអាគុយថ្មី {today:%d/%m/%Y}\nបានដាក់ {len(done)}/{len(plan)} Site"
+    if extra:
+        cap += "\n⚠️ Site ក្រៅផែនការ (មិនរាប់): " + ", ".join(extra)
     for i, p in enumerate(paths):           # ផ្ញើម្ដងមួយរូប តាមលំដាប់ (មិនប្រើ album)
         client.send_file(BATTERY_GROUP_ID, p, caption=cap if i == 0 else "")
         time.sleep(1)
