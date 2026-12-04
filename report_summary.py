@@ -2118,10 +2118,10 @@ def main():
                         pending_text = build_pending_list_text(df_pend, team, task_title, show_serial=(str(task_code).strip().upper() == "A2")) if not df_pend.empty else ""
                         full_caption = (f"ការងារក្រុមមិនទាន់ធ្វើ {team} ({task_title}) - {shift_name}" if is_scheduled
                                         else f"ទិន្នន័យការងារទាំងអស់ {team} ({task_title}){(' - ' + shift_name) if shift_name else ''}")
-                        if pending_text:
+                        if not is_scheduled:
+                            full_caption = ""          # ល្ងាច (All data)៖ ផ្ញើតែរូបតារាង មិនមានអក្សរក្រោម
+                        elif pending_text:
                             full_caption += f"\n\n{pending_text}"
-                        elif not is_scheduled and _all_done:
-                            full_caption += "\n\n✅ Approved គ្រប់ហើយ"
 
                         for chat_id in chat_ids:
                             if can_reach(chat_id) and send_with_caption(client, chat_id, img_path, full_caption):
