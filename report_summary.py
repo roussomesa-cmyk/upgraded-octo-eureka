@@ -7,8 +7,10 @@ import re
 import time
 
 import dataframe_image as dfi
+import gspread
 import pandas as pd
 import requests
+from google.oauth2.service_account import Credentials
 from docx import Document
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -1522,6 +1524,243 @@ def build_month_report(team_rows, site_team, site_open, today):
     return img, "\n".join(cap)
 
 
+# ===== Battery Request: ស្នើសុំ Starter/Charger Battery ចូលគ្រុប =====
+BATTERY_GROUP_ID = int(os.environ.get("BATTERY_GROUP_ID") or "0")
+BATTERY_SHEET_TAB = os.environ.get("BATTERY_SHEET_TAB", "Battery Request Log")
+SEND_BATTERY_ANNOUNCEMENT = (os.environ.get("SEND_BATTERY_ANNOUNCEMENT") or "").strip().lower() in ("1", "true", "yes")
+BATTERY_SCAN_LIMIT = int(os.environ.get("BATTERY_SCAN_LIMIT", "300"))
+
+# ស្តុកអាគុយថ្មី (ពី Receipt Note PNKCHA_ASU/26/002583 ចុះថ្ងៃទី 30/11/26)
+# កែបញ្ជីនេះពេលមានការទទួលស្តុកថ្មីជាបន្តបន្ទាប់
+NEW_BATTERY_STOCK = [
+    {"name": "Ắc quy CMF 75D31L N75L JP 12V-75Ah, Lead-Acid Starter Battery", "code": "300115", "qty": 15},
+    {"name": "Ắc quy CMF 40B20L JP 12V-35Ah, Lead-Acid Starter Battery", "code": "300113", "qty": 14},
+    {"name": "Acquy DIN 100 Amaron (Green) 100AH-12V, Patented Silven X Alloy", "code": "296587", "qty": 1},
+    {"name": "Ắc quy JP CMF N50L PINACO 12V-50Ah", "code": "284211", "qty": 2},
+    {"name": "Ắc quy ស្ងួត CMF105D31L PINACO JP 12V-90Ah, Dry Battery", "code": "283620", "qty": 8},
+]
+
+BATTERY_SHEET_HEADERS = ["Key (Msg:Site)", "Captured At", "Sender", "Date", "Site", "Generator", "Serial Generator",
+                          "New Battery Name", "New Battery Serial", "Old Battery Name", "Old Battery Serial",
+                          "Old Quality", "Note", "Plan Ah", "Entered Ah", "Result"]
+
+# ===== Site → (Team, Capacity អាគុយថ្មីគិតជា Ah) — ពី battery_replacement_by_team_1.xlsx (Tab "Sites") =====
+# ប្រើសម្រាប់ផ្គូផ្គងស្វ័យប្រវត្តិ៖ Site + Ah ដែល Technician បំពេញ ត្រូវតាមគម្រោង → Result = "Approved"
+# CHA432: ប្រភព xlsx គ្មាន Ah (N/A) — បានកែតាមការបញ្ជាក់ពីអ្នកប្រើ (90Ah)
+SITE_EXPECTED_BATTERY = {
+    "CHA425": ("CHA-T04", 100), "CHA314": ("CHA-T06", 35), "CHA541": ("CHA-T06", 35),
+    "CHA313": ("CHA-T06", 35), "CHA201": ("CHA-T06", 35), "CHA169": ("CHA-T06", 35),
+    "CHA235": ("CHA-T05", 90), "CHA020": ("CHA-T04", 35), "CHA227": ("CHA-T05", 45),
+    "CHA147": ("CHA-T05", 35), "CHA033": ("CHA-T05", 90), "CHA418": ("CHA-T05", 90),
+    "CHA295": ("CHA-T05", 35), "CHA577": ("CHA-T05", 90), "CHA296": ("CHA-T05", 90),
+    "CHA047": ("CHA-T05", 90), "CHA531": ("CHA-T01", 45), "CHA539": ("CHA-T01", 90),
+    "CHA0579": ("CHA-T04", 45), "CHA048": ("CHA-T05", 90), "CHA240": ("CHA-T05", 90),
+    "CHA461": ("CHA-T03", 45), "CHA515": ("CHA-T06", 90), "CHA568": ("CHA-T03", 35),
+    "CHA192": ("CHA-T03", 35), "CHA145": ("CHA-T04", 90), "CHA189": ("CHA-T02", 35),
+    "CHA186": ("CHA-T02", 72), "CHA437": ("CHA-T02", 35), "CHA173": ("CHA-T02", 90),
+    "CHA142": ("CHA-T02", 45), "CHA212": ("CHA-T02", 45), "CHA004": ("CHA-T02", 72),
+    "CHA213": ("CHA-T02", 35), "CHA430": ("CHA-T05", 35), "CHA037": ("CHA-T05", 90),
+    "CHA022": ("CHA-T04", 45), "CHA051": ("CHA-T05", 90), "CHA439": ("CHA-T04", 45),
+    "CHA205": ("CHA-T01", 90), "CHA030": ("CHA-T04", 90), "CHA056": ("CHA-T01", 90),
+    "CHA120": ("CHA-T01", 45), "CHA492": ("CHA-T02", 35), "CHA286": ("CHA-T02", 35),
+    "CHA187": ("CHA-T02", 90), "CHA416": ("CHA-T07", 35), "CHA423": ("CHA-T04", 90),
+    "CHA223": ("CHA-T04", 90), "CHA446": ("CHA-T07", 35), "CHA261": ("CHA-T07", 72),
+    "CHA184": ("CHA-T07", 35), "CHA103": ("CHA-T01", 100), "CHA253": ("CHA-T07", 45),
+    "CHA250": ("CHA-T07", 45), "CHA182": ("CHA-T07", 72), "CHA565": ("CHA-T05", 35),
+    "CHA550": ("CHA-T07", 35), "CHA432": ("CHA-T07", 90), "CHA251": ("CHA-T07", 45),
+    "CHA011": ("CHA-T07", 90), "CHA254": ("CHA-T07", 45), "CHA442": ("CHA-T04", 100),
+}
+
+
+def _site_num(code):
+    """ទាញចំនួន Site ចេញ (CHA425 / CHA0425 / cha-425 → 425) ដើម្បីផ្គូផ្គងទោះអក្សរសរសេរខុសគ្នាបន្តិច"""
+    m = re.search(r"(\d+)", str(code).upper())
+    return int(m.group(1)) if m else None
+
+
+_SITE_EXPECTED_BY_NUM = {_site_num(k): v for k, v in SITE_EXPECTED_BATTERY.items()}
+
+
+def norm_site(v):
+    m = re.search(r"([A-Za-z]{2,5})\s*-?\s*0*(\d{1,4})", v or "")
+    return f"{m.group(1).upper()}{int(m.group(2)):03d}" if m else (v or "").strip().upper()
+
+
+_BAT_MODEL_KEYS = [  # (keyword → plan_amp) តាមឈ្មោះ Model ក្នុង Form
+    (r"40B20|35\s*ah", 35), (r"50D26|n50|pinaco\s*50|50\s*ah", 45), (r"75D31|n75|75\s*ah", 72),
+    (r"105D31|90\s*ah", 90), (r"din\s*100|amaron|100\s*ah", 100),
+]
+
+
+def battery_amp(name):
+    low = (name or "").lower()
+    for rx, a in _BAT_MODEL_KEYS:
+        if re.search(rx, low, flags=re.I):
+            return a
+    return None
+
+
+def parse_battery_msg(text, msg_date=None):
+    """Form ធីម: 'របាយការណ៍ ដាក់អាគុយថ្មី' (Site/Generator/Serial Generator/Name battery/Serial battery)
+    + 'របាយការណ៍ ដាក់អាគុយចាស់' (Name/Serial/Quality) + *Note → record មួយក្នុងមួយ Site"""
+    recs, cur, sec = [], None, "new"
+    for raw in (text or "").splitlines():
+        line = raw.strip().lstrip("*•-–·🔹▪️ ").strip()
+        if not line:
+            continue
+        low = line.lower()
+        if "អាគុយថ្មី" in line and ":" not in line:
+            sec = "new"
+            continue
+        if "អាគុយចាស់" in line and ":" not in line:
+            sec = "old"
+            continue
+        m = re.match(r"^(.{1,40}?)\s*[:：]\s*(.*)$", line)
+        if not m:
+            continue
+        key, val = m.group(1).strip().lower(), m.group(2).strip()
+        if key.startswith("site"):
+            cur = {"site": norm_site(val), "gen": "", "gen_sn": "", "new_name": "", "new_sn": "",
+                   "old_name": "", "old_sn": "", "quality": "", "note": ""}
+            recs.append(cur)
+            sec = "new"
+            continue
+        if cur is None:
+            continue
+        if key.startswith("note") or key.startswith("កំណត់"):
+            cur["note"] = val
+        elif key.startswith("generator") or key == "gen":
+            cur["gen"] = val
+        elif key.startswith("serial generator") or key.startswith("serial gen"):
+            cur["gen_sn"] = val
+        elif key.startswith("name battery") or key.startswith("battery name"):
+            cur["old_name" if sec == "old" else "new_name"] = val
+        elif key.startswith("serial battery") or key.startswith("serial"):
+            cur["old_sn" if sec == "old" else "new_sn"] = val
+        elif key.startswith("quality") or key.startswith("ស្ថានភាព"):
+            cur["quality"] = val
+    out = []
+    for r in recs:
+        if not r["site"] or not r["new_name"]:
+            continue
+        nl = r["note"].lower()
+        r["amp"] = battery_amp(r["new_name"])
+        r["back"] = bool(re.search(r"recall|stock|return|ឃ្លាំង|ប្រគល់", nl))   # អាគុយចាស់ប្រគល់ចូលស្តុក
+        r["date"] = msg_date.strftime("%d/%m/%Y") if msg_date else ""
+        out.append(r)
+    return out
+
+
+def battery_auto_result(site, new_name):
+    """'Approved' ស្វ័យប្រវត្តិ លុះត្រាតែ Site + Ah (ពីឈ្មោះ Battery ថ្មី) ត្រូវតាមគម្រោង — ក្រៅពីនេះទុកទទេសម្រាប់ពិនិត្យដោយដៃ"""
+    expected = _SITE_EXPECTED_BY_NUM.get(_site_num(site))
+    if not expected or expected[1] is None:
+        return ""
+    return "Approved" if battery_amp(new_name) == expected[1] else ""
+
+
+def build_battery_announcement():
+    lines = ["🔋 ស្តុកអាគុយថ្មីចូល — Starter & Charger Battery", ""]
+    for i, item in enumerate(NEW_BATTERY_STOCK, start=1):
+        lines.append(f"{i}. {item['name']} — លេខកូដ {item['code']} (នៅសល់ {item['qty']} ដុំ)")
+    lines += ["", "📋 Technician ណាដាក់អាគុយរួច សូម Copy Form ខាងក្រោមទៅបំពេញ រួចផ្ញើមកក្រុមនេះវិញ (ម្ដង១ Site)៖", "",
+              "របាយការណ៍ ដាក់អាគុយថ្មី", "- Site : CHA0000", "- Generator :", "- Serial Generator :",
+              "- Name battery :", "- Serial battery :", "", "របាយការណ៍ ដាក់អាគុយចាស់", "- Name battery :",
+              "- Serial battery :", "- Quality : Good / Broken", "", "*Note : Recall to Stock Metfone"]
+    return "\n".join(lines)
+
+
+def get_gspread_client():
+    creds_json = os.environ.get("GCP_SA_KEY")
+    if not creds_json:
+        raise ValueError("GCP_SA_KEY secret is missing")
+    info = json.loads(creds_json)
+    creds = Credentials.from_service_account_info(info, scopes=["https://www.googleapis.com/auth/spreadsheets"])
+    return gspread.authorize(creds)
+
+
+def get_or_create_worksheet(sh, title, headers):
+    try:
+        ws = sh.worksheet(title)
+    except gspread.exceptions.WorksheetNotFound:
+        print(f"ℹ️ Tab '{title}' មិនទាន់មាន — កំពុងបង្កើតថ្មី")
+        ws = sh.add_worksheet(title=title, rows=2000, cols=len(headers) + 2)
+        ws.append_row(headers)
+        return ws
+    if not ws.row_values(1):
+        ws.append_row(headers)
+    return ws
+
+
+def append_row_with_retry(ws, row, max_attempts=3):
+    for attempt in range(1, max_attempts + 1):
+        try:
+            ws.append_row(row, value_input_option="USER_ENTERED")
+            return True
+        except Exception as e:
+            print(f"⚠️ Sheet append failed (attempt {attempt}/{max_attempts}): {e}")
+            time.sleep(10 * attempt)
+    return False
+
+
+def run_battery_request(client):
+    """ហៅពី main() ដោយប្រើ Telegram client ដែលបើករួចហើយ"""
+    if date.today() > date(2026, 12, 25) and os.environ.get("FORCE_BATTERY") != "1":
+        return   # Battery Request ដំណើរការដល់ 25/12/2026
+    if not BATTERY_GROUP_ID:
+        print("⚠️ BATTERY_GROUP_ID មិនទាន់កំណត់ — រំលង Battery Request")
+        return
+    try:
+        gc = get_gspread_client()
+        sh = gc.open_by_key(SPREADSHEET_ID)
+        ws = get_or_create_worksheet(sh, BATTERY_SHEET_TAB, BATTERY_SHEET_HEADERS)
+    except Exception as e:
+        print(f"❌ Battery Request: ចូល Google Sheet មិនបាន — {e}")
+        return
+
+    logged_ids = set(ws.col_values(1)[1:])
+    cambodia_tz = timezone(timedelta(hours=7))
+
+    if SEND_BATTERY_ANNOUNCEMENT:
+        try:
+            client.send_message(BATTERY_GROUP_ID, build_battery_announcement())
+            print("✅ ផ្ញើសារជូនដំណឹងស្តុកអាគុយថ្មីរួចរាល់")
+        except Exception as e:
+            print(f"❌ ផ្ញើសារជូនដំណឹងបរាជ័យ — {e}")
+
+    new_count = 0
+    try:
+        for msg in client.iter_messages(BATTERY_GROUP_ID, limit=BATTERY_SCAN_LIMIT):
+            if not msg.text or "battery" not in msg.text.lower():
+                continue
+            sender = ""
+            try:
+                sd = msg.sender
+                if sd:
+                    sender = (getattr(sd, "username", None) and f"@{sd.username}") or \
+                             " ".join(filter(None, [getattr(sd, "first_name", ""), getattr(sd, "last_name", "")])).strip()
+            except Exception:
+                pass
+            for d in parse_battery_msg(msg.text, msg.date.astimezone(cambodia_tz)):
+                key = f"{msg.id}:{d['site']}"
+                if key in logged_ids:
+                    continue
+                exp = _SITE_EXPECTED_BY_NUM.get(_site_num(d["site"]))
+                result = battery_auto_result(d["site"], d["new_name"])
+                row = [key, datetime.now(cambodia_tz).strftime("%Y-%m-%d %H:%M:%S"), sender, d["date"], d["site"],
+                       d["gen"], d["gen_sn"], d["new_name"], d["new_sn"], d["old_name"], d["old_sn"],
+                       d["quality"], d["note"], exp[1] if exp else "", d["amp"] or "", result]
+                if append_row_with_retry(ws, row):
+                    logged_ids.add(key)
+                    new_count += 1
+                    tag = "✅ Approved" if result == "Approved" else "⏳ ត្រូវពិនិត្យដោយដៃ"
+                    print(f"✅ កត់ត្រា Battery — Site {d['site']} ({d['date']}) — {tag}")
+    except Exception as e:
+        print(f"❌ Battery Request: អានសារក្នុងគ្រុបបរាជ័យ — {e}")
+
+    print(f"ℹ️ Battery Request: កត់ត្រាសរុប {new_count} ថ្មី")
+
+
 def main():
     api_id_raw = os.environ.get("TELEGRAM_API_ID")
     api_hash = os.environ.get("TELEGRAM_API_HASH")
@@ -2004,6 +2243,12 @@ def main():
                 warning_state["_sun_report"] = today.isoformat()
             except Exception as e:
                 print(f"⚠️ Sunday low-team report failed: {e}")
+
+        # ៥.២ Battery Request (Starter/Charger Battery) — ផ្ញើសារជូនដំណឹង + ស្កេនចាប់ Form ឆ្លើយតបក្នុងគ្រុប
+        try:
+            run_battery_request(client)
+        except Exception as e:
+            print(f"⚠️ Battery Request failed: {e}")
 
     # ៤. លិខិតព្រមានប្រចាំខែ: ថ្ងៃចុងខែ ក្រុមណាមានការងារមិនទាន់ចប់ក្នុងខែ រុញទៅខែក្រោយ ម្តងក្នុងមួយខែ
         # ផ្ញើតែនៅ Run ល្ងាច (ទិន្នន័យចុងថ្ងៃ) ថ្ងៃចុងខែ
