@@ -1777,8 +1777,9 @@ def send_battery_report(client, ws):
         dfi.export(style_detail_table(tdet, f"{t} — Battery ថ្មី/ចាស់ ({ndone}/{len(tdet)}) — {today:%d/%m/%Y}").hide(axis="index"), name, max_rows=-1)
         paths.append(name)
     cap = f"🔋 របាយការណ៍ប្តូរអាគុយថ្មី {today:%d/%m/%Y}\nបានដាក់ {len(done)}/{len(plan)} Site"
-    for i in range(0, len(paths), 10):      # Telegram album ≤ 10 រូប
-        client.send_file(BATTERY_GROUP_ID, paths[i:i + 10], caption=cap if i == 0 else "")
+    for i, p in enumerate(paths):           # ផ្ញើម្ដងមួយរូប តាមលំដាប់ (មិនប្រើ album)
+        client.send_file(BATTERY_GROUP_ID, p, caption=cap if i == 0 else "")
+        time.sleep(1)
     if left:
         msg = "📌 Site នៅសល់:\n" + "\n".join(left)
         for i in range(0, len(msg), 3500):
