@@ -1651,12 +1651,18 @@ def parse_battery_msg(text, msg_date=None):
     return out
 
 
-def battery_auto_result(site, new_name):
-    """'Approved' ស្វ័យប្រវត្តិ លុះត្រាតែ Site + Ah (ពីឈ្មោះ Battery ថ្មី) ត្រូវតាមគម្រោង — ក្រៅពីនេះទុកទទេសម្រាប់ពិនិត្យដោយដៃ"""
+def battery_auto_result(site, d):
+    """Approved = ទិន្នន័យគ្រប់ (Generator, Serial Generator, Battery ថ្មី Name+Serial, Battery ចាស់ Name+Serial+Quality)
+    ហើយ Ah ត្រូវតាមគម្រោង។ បើខ្វះ ឬខុស = Not Approved។ បើ Quality ចាស់ = Don't have មិនត្រូវការ Name/Serial ចាស់។"""
     expected = _SITE_EXPECTED_BY_NUM.get(_site_num(site))
-    if not expected or expected[1] is None:
-        return ""
-    return "Approved" if battery_amp(new_name) == expected[1] else ""
+    need = ["gen", "gen_sn", "new_name", "new_sn", "quality"]
+    if not re.search(r"don.?t\s*have|គ្មាន|មិនមាន", d.get("quality", ""), flags=re.I):
+        need += ["old_name", "old_sn"]
+    if any(not str(d.get(k, "")).strip() for k in need):
+        return "Not Approved"
+    if not expected or expected[1] is None or battery_amp(d["new_name"]) != expected[1]:
+        return "Not Approved"
+    return "Approved"
 
 
 def build_battery_announcement():
@@ -1703,10 +1709,129 @@ def append_row_with_retry(ws, row, max_attempts=3):
     return False
 
 
-def run_battery_request(client):
+# Ah ក្នុងផែនការ → (ឈ្មោះខ្លី, ចំនួនទទួលបាន) ពី NEW_BATTERY_STOCK
+BATTERY_CLASS_STOCK = {35: ("CMF 40B20L 35Ah", 14), 45: ("N50L PINACO 50Ah", 2), 72: ("CMF 75D31L 75Ah", 15),
+                       90: ("CMF105D31L 90Ah", 8), 100: ("DIN 100 Amaron 100Ah", 1)}
+
+
+def send_battery_report(client, ws):
+    """Report ស្តុក + វឌ្ឍនភាពតាមធីម (ដូច Report ផ្សេងៗ) ផ្ញើចូល Group Battery"""
+    rows = ws.get_all_values()[1:]
+    done = {}                                   # site_num -> (amp, quality, note) សារក្រោយឈ្នះ
+    for r in rows:
+        if len(r) < 13 or not r[4]:
+            continue
+        n = _site_num(r[4])
+        done[n] = (int(float(r[14])) if len(r) > 14 and r[14] else None, r[11], r[12])
+    plan = {_site_num(k): v for k, v in SITE_EXPECTED_BATTERY.items()}
+    used = {a: 0 for a in BATTERY_CLASS_STOCK}
+    for n, (amp, _, _) in done.items():
+        a = amp or (plan.get(n) or (None, None))[1]
+        if a in used:
+            used[a] += 1
+    srows = []
+    for a, (nm, got) in BATTERY_CLASS_STOCK.items():
+        need = sum(1 for v in plan.values() if v[1] == a)
+        srows.append({"Model": nm, "ផែនការ": need, "ទទួលបាន": got, "បានដាក់": used[a],
+                      "នៅសល់ស្តុក": got - used[a], "ខ្វះ": max(need - got, 0)})
+    sdf = pd.DataFrame(srows)
+    sdf.loc[len(sdf)] = ["សរុប"] + [int(sdf[c].sum()) for c in sdf.columns[1:]]
+    trows, left = [], []
+    for t in VALID_TEAMS:
+        sites = [n for n, v in plan.items() if v[0] == t]
+        d = [n for n in sites if n in done]
+        back = [n for n in d if re.search(r"recall|stock|return|ឃ្លាំង", done[n][2], flags=re.I)]
+        broken = [n for n in d if re.search(r"broken|ខូច", done[n][1], flags=re.I)]
+        trows.append({"Team": t, "ផែនការ": len(sites), "បានដាក់": len(d), "នៅសល់": len(sites) - len(d),
+                      "ចាស់ប្រគល់ស្តុក": len(back), "ចាស់ខូច": len(broken)})
+        rest = sorted(f"CHA{n:03d}" for n in sites if n not in done)
+        if rest:
+            left.append(f"• {t} ({len(rest)}): " + ", ".join(rest))
+    tdf = pd.DataFrame(trows)
+    tdf.loc[len(tdf)] = ["សរុប"] + [int(tdf[c].sum()) for c in tdf.columns[1:]]
+    today = datetime.now(timezone(timedelta(hours=7))).date()
+    info = {}
+    for r in rows:
+        if len(r) >= 13 and r[4]:
+            info[_site_num(r[4])] = r
+    drows = []
+    for t in VALID_TEAMS:
+        for n, v in sorted((n, v) for n, v in plan.items() if v[0] == t):
+            r = info.get(n)
+            drows.append({"Team": t, "Site": f"CHA{n:03d}", "ស្ថានភាព": "✅ ដាក់រួច" if r else "⏳ មិនទាន់",
+                          "ថ្ងៃទី": r[3] if r else "", "អាគុយថ្មី": r[7] if r else "",
+                          "អាគុយចាស់": r[9] if r else "", "Quality ចាស់": r[11] if r else "",
+                          "Result": (r[15] if r and len(r) > 15 else "")})
+    ddf = pd.DataFrame(drows)
+    paths = []
+    for name, df, title in (("bat_stock.png", sdf, f"Battery Stock — {today:%d/%m/%Y}"),
+                            ("bat_team.png", tdf, f"Battery Replacement by Team — {today:%d/%m/%Y}")):
+        dfi.export(style_detail_table(df, title).hide(axis="index"), name, max_rows=-1)
+        paths.append(name)
+    for t in VALID_TEAMS:      # តារាងលម្អិតបំបែកធីមនីមួយៗ
+        tdet = ddf[ddf["Team"] == t].drop(columns=["Team"]).reset_index(drop=True)
+        if tdet.empty:
+            continue
+        ndone = int((tdet["ស្ថានភាព"].str.startswith("✅")).sum())
+        name = f"bat_{t}.png"
+        dfi.export(style_detail_table(tdet, f"{t} — Battery ថ្មី/ចាស់ ({ndone}/{len(tdet)}) — {today:%d/%m/%Y}").hide(axis="index"), name, max_rows=-1)
+        paths.append(name)
+    cap = f"🔋 របាយការណ៍ប្តូរអាគុយថ្មី {today:%d/%m/%Y}\nបានដាក់ {len(done)}/{len(plan)} Site"
+    for i in range(0, len(paths), 10):      # Telegram album ≤ 10 រូប
+        client.send_file(BATTERY_GROUP_ID, paths[i:i + 10], caption=cap if i == 0 else "")
+    if left:
+        msg = "📌 Site នៅសល់:\n" + "\n".join(left)
+        for i in range(0, len(msg), 3500):
+            client.send_message(BATTERY_GROUP_ID, msg[i:i + 3500], parse_mode=None)
+    print("🔋 Battery report sent")
+
+
+def battery_pending_by_team(ws):
+    done = {_site_num(r[4]) for r in ws.get_all_values()[1:] if len(r) > 4 and r[4]}
+    out = {}
+    for t in VALID_TEAMS:
+        left = sorted(n for n, v in _SITE_EXPECTED_BY_NUM.items() if v[0] == t and n not in done)
+        if left:
+            out[t] = [f"CHA{n:03d}" for n in left]
+    return out
+
+
+def run_battery_reminders(client, team_chat_mapping, warning_state, today, now):
+    """មិនសិនមេធីមក្នុងគ្រុបធីម ម៉ោង 11:35 និង 16:35 បើមាន Site មិនទាន់ដាក់អាគុយ (ដល់ 20/12/2026)"""
+    if today > date(2026, 12, 20) or not BATTERY_GROUP_ID:
+        return
+    slot = next((h for h in (11, 16) if now.hour == h), None)
+    if slot is None:
+        return
+    key = f"_battery_remind_{today.isoformat()}_{slot}"
+    if warning_state.get(key) and os.environ.get("FORCE_RESEND") != "1":
+        return
+    if now.minute < 35:
+        wait_s = (now.replace(minute=35, second=0, microsecond=0) - now).total_seconds()
+        print(f"ℹ️ Battery reminder: រង់ចាំ {int(wait_s)}s ដល់ {slot}:35")
+        time.sleep(wait_s)
+    ws = get_or_create_worksheet(get_gspread_client().open_by_key(SPREADSHEET_ID), BATTERY_SHEET_TAB, BATTERY_SHEET_HEADERS)
+    pending = battery_pending_by_team(ws)
+    for team, sites in pending.items():
+        chat = team_chat_mapping.get(team)
+        if not chat:
+            print(f"⚠️ Battery reminder: {team} គ្មាន Chat ID")
+            continue
+        msg = (f"🔋 {TEAM_TELEGRAM_MENTIONS.get(team, '')} {_bong(team)}{TEAM_LEADERS.get(team, '')} ({team})\n"
+               f"ការដាក់អាគុយថ្មី នៅសល់ {len(sites)} Site មិនទាន់ធ្វើ៖ " + ", ".join(sites) +
+               "\n\nសូមបញ្ចប់មុនថ្ងៃទី 20/12/2026 ហើយផ្ញើ Form ចូល Group \"CHA Request Starter Battery & Charger Battery\"")
+        try:
+            client.send_message(chat, msg, parse_mode=None)
+            print(f"✅ Battery reminder → {team} ({len(sites)} Site)")
+        except Exception as e:
+            print(f"⚠️ Battery reminder {team} failed: {e}")
+    warning_state[key] = True
+
+
+def run_battery_request(client, report=True):
     """ហៅពី main() ដោយប្រើ Telegram client ដែលបើករួចហើយ"""
-    if date.today() > date(2026, 12, 25) and os.environ.get("FORCE_BATTERY") != "1":
-        return   # Battery Request ដំណើរការដល់ 25/12/2026
+    if date.today() > date(2026, 12, 20) and os.environ.get("FORCE_BATTERY") != "1":
+        return   # Battery Request ដំណើរការដល់ 20/12/2026
     if not BATTERY_GROUP_ID:
         print("⚠️ BATTERY_GROUP_ID មិនទាន់កំណត់ — រំលង Battery Request")
         return
@@ -1721,7 +1846,7 @@ def run_battery_request(client):
     logged_ids = set(ws.col_values(1)[1:])
     cambodia_tz = timezone(timedelta(hours=7))
 
-    if SEND_BATTERY_ANNOUNCEMENT:
+    if SEND_BATTERY_ANNOUNCEMENT and report:
         try:
             client.send_message(BATTERY_GROUP_ID, build_battery_announcement())
             print("✅ ផ្ញើសារជូនដំណឹងស្តុកអាគុយថ្មីរួចរាល់")
@@ -1746,19 +1871,25 @@ def run_battery_request(client):
                 if key in logged_ids:
                     continue
                 exp = _SITE_EXPECTED_BY_NUM.get(_site_num(d["site"]))
-                result = battery_auto_result(d["site"], d["new_name"])
+                result = battery_auto_result(d["site"], d)
                 row = [key, datetime.now(cambodia_tz).strftime("%Y-%m-%d %H:%M:%S"), sender, d["date"], d["site"],
                        d["gen"], d["gen_sn"], d["new_name"], d["new_sn"], d["old_name"], d["old_sn"],
                        d["quality"], d["note"], exp[1] if exp else "", d["amp"] or "", result]
                 if append_row_with_retry(ws, row):
                     logged_ids.add(key)
                     new_count += 1
-                    tag = "✅ Approved" if result == "Approved" else "⏳ ត្រូវពិនិត្យដោយដៃ"
+                    tag = "✅ Approved" if result == "Approved" else "❌ Not Approved"
                     print(f"✅ កត់ត្រា Battery — Site {d['site']} ({d['date']}) — {tag}")
     except Exception as e:
         print(f"❌ Battery Request: អានសារក្នុងគ្រុបបរាជ័យ — {e}")
 
     print(f"ℹ️ Battery Request: កត់ត្រាសរុប {new_count} ថ្មី")
+    try:
+        if report:
+            send_battery_report(client, ws)
+    except Exception as e:
+        print(f"⚠️ Battery report failed: {e}")
+
 
 
 def main():
@@ -1833,6 +1964,15 @@ def main():
             print("📣 Announcement sent to Main Group")
         return
 
+    if SEND_BATTERY_ANNOUNCEMENT:   # Run workflow + battery_announce = 1 → ធ្វើតែ Battery (មិនរត់របាយការណ៍ផ្សេង)
+        with TelegramClient(StringSession(session_str), api_id, api_hash) as client:
+            try:
+                client.get_dialogs()
+            except Exception as e:
+                print(f"⚠️ get_dialogs failed: {e}")
+            run_battery_request(client)
+        return
+
     if os.environ.get("FORCE_LATE") == "1":   # Run workflow ដោយដៃ + ដាក់ force_late = 1 → ផ្ញើរំលឹកចុងខែភ្លាម (មិនរត់របាយការណ៍)
         with TelegramClient(StringSession(session_str), api_id, api_hash) as client:
             try:
@@ -1852,6 +1992,11 @@ def main():
             except Exception as e:
                 print(f"⚠️ get_dialogs failed: {e}")
             run_hourly(client, task_chat_ids, team_chat_mapping, warning_state, today, now)
+            try:
+                run_battery_request(client, report=False)   # ចាប់ Form Battery ចូល Sheet រាល់ម៉ោង (មិនផ្ញើ Report)
+                run_battery_reminders(client, team_chat_mapping, warning_state, today, now)
+            except Exception as e:
+                print(f"⚠️ Battery hourly failed: {e}")
         save_warning_state(warning_state)
         return
 
