@@ -716,6 +716,19 @@ def send_with_caption(client, chat_id, path, caption):
         return False
 
 
+def send_title_then_image(client, chat_id, path, title, gap=3, after=5):
+    """ផ្ញើចំណងជើងអក្សរខ្មែរសិន → រង់ចាំ gap វិនាទី → ផ្ញើរូបភាព → រង់ចាំ after វិនាទី (កុំផ្ញើលឿនពេក)"""
+    try:
+        client.send_message(chat_id, title[:4000], parse_mode=None)
+        time.sleep(gap)
+        client.send_file(chat_id, path)
+        time.sleep(after)
+        return True
+    except Exception as e:
+        print(f"⚠️ Send failed for chat {chat_id}: {e}")
+        return False
+
+
 # ===== ម៉ោងម្តង: រកការងារ Not Approved → រកមូលហេតុ → បើគ្មាន Tag អ្នកកាន់ការងារសួរ → ផ្ញើចូលគ្រុប Team =====
 # Telegram username របស់ staff (ឈ្មោះក្នុងជួរ "Name staff" → @username)។ បើគ្មាន សរសេរតែឈ្មោះ (Tag មិនបាន)។
 STAFF_TELEGRAM = {
@@ -1054,6 +1067,10 @@ def process_dm_replies(client, team_chat_mapping, warning_state, today):
         for m in sorted(msgs, key=lambda x: x.id):
             pend["last_id"] = max(int(pend.get("last_id", 0)), m.id)
             if getattr(m, "out", False):
+                if m.id not in pend.get("bot_ids", []):
+                    pend["manual"] = True   # បងឆាតខ្លួនឯង → បតឈប់អានសារបន្ត (លើកលែងតែ Reply ទៅសំណួរបត)
+                continue
+            if pend.get("manual") and getattr(m, "reply_to_msg_id", None) != pend.get("ask_id"):
                 continue
             text = (getattr(m, "message", "") or "").strip()
             is_voice = bool(getattr(m, "voice", None) or getattr(m, "audio", None))
@@ -1061,7 +1078,8 @@ def process_dm_replies(client, team_chat_mapping, warning_state, today):
             is_image = bool(getattr(m, "photo", None)) or mime.startswith("image/")
             try:
                 if is_voice:
-                    client.send_message(target, "សូមសរសេរមូលហេតុជាអក្សរ ឬផ្ញើជារូប Screenshot ព្រោះមិនអាចស្តាប់សារសំឡេងបាន។", parse_mode=None)
+                    _vs = client.send_message(target, "សូមសរសេរមូលហេតុជាអក្សរ ឬផ្ញើជារូប Screenshot ព្រោះមិនអាចស្តាប់សារសំឡេងបាន។", parse_mode=None)
+                    pend.setdefault("bot_ids", []).append(getattr(_vs, "id", 0))
                 elif is_image:
                     path = client.download_media(m, file=f"reply_{m.id}.jpg")
                     ocr = ocr_image(path) if path else ""
@@ -1138,7 +1156,8 @@ def collect_wo_open(task_codes):
             if not hit:
                 continue
             out[hit[0]].append({"task": code, "site": _clean(w.get("7 Code", "")).upper(), "wo": _clean(w.get("WO code", "")),
-                                "status": _clean(w.get(stcol, "")), "ft": _clean(w.get("FT", "")), "site_staff": hit[1]})
+                                "status": _clean(w.get(stcol, "")), "ft": _clean(w.get("FT", "")), "site_staff": hit[1],
+                                "ft_done": _clean(w.get("WO Status", "")).casefold() == "ft completed"})   # FT ធ្វើរួច → ផ្ញើសរុបចូល Group មេ
     return out
 
 
@@ -1161,6 +1180,29 @@ def build_wo_message(team, rows):
     return "\n".join(lines), items
 
 
+WO_CLOSE_HELPERS = "@sodarapheak @Kimsreynaa"   # អ្នកជួយ Close WO ក្នុង Group មេ (FT Completed)
+
+
+def build_wo_close_message(by_team):
+    """WO ដែល Approved ហើយ FT Completed → សរុបគ្រប់ធីមក្នុងសារតែមួយ ផ្ញើចូល Group មេ"""
+    lines, n = [], 0
+    for team in VALID_TEAMS:
+        seen, items = set(), []
+        for r in by_team.get(team) or []:
+            k = (r["task"], r["site"], r["wo"])
+            if k not in seen:
+                seen.add(k); items.append(r)
+        if items:
+            n += len(items)
+            lines.append(f"\n{team} ({TEAM_LEADERS.get(team, team)}) — {len(items)} WO")
+            lines += [f"• {i['task']} {i['site']} — {i['wo']}" for i in items]
+    if not n:
+        return "", 0
+    head = (f"Je {WO_CLOSE_HELPERS}\nការងារទាំងនេះ Approved ហើយ ធីមបាន Close WO ហើយ "
+            f"ជួយ Close WO ផង ({n} WO)")
+    return head + "\n" + "\n".join(lines), n
+
+
 def run_wo_reminders(client, task_chat_ids, team_chat_mapping, warning_state, today, now):
     """រំលឹក WO មិនទាន់ Close ថ្ងៃច័ន្ទ–សៅរ៍ ២ ដងក្នុងមួយថ្ងៃ: ព្រឹកចាប់ពី 8:30 (រត់ម៉ោងដំបូងបន្ទាប់ 8:30) និងល្ងាចចាប់ពី 17:00"""
     day = today.isoformat()
@@ -1174,16 +1216,27 @@ def run_wo_reminders(client, task_chat_ids, team_chat_mapping, warning_state, to
         warning_state["_wo_reminded"] = st
         return
     data = collect_wo_open(sorted(task_chat_ids))
+    ft_done = {}
     for team in VALID_TEAMS:
         chat = team_chat_mapping.get(team)
-        text, items = build_wo_message(team, data.get(team) or [])
+        rows = data.get(team) or []
+        ft_done[team] = [r for r in rows if r.get("ft_done")]                 # FT Completed → សរុបចូល Group មេ
+        text, items = build_wo_message(team, [r for r in rows if not r.get("ft_done")])
         if not text or not chat:
             continue
         try:
             _send_long(client, chat, text)
             print(f"📌 WO reminder → {team}: {len(items)}")
+            time.sleep(3)
         except Exception as e:
             print(f"⚠️ WO reminder to {team} failed: {e}")
+    try:
+        _ctext, _cn = build_wo_close_message(ft_done)
+        if _ctext:
+            _send_long(client, MAIN_GROUP_ID, _ctext)
+            print(f"📌 WO FT-completed → Group មេ: {_cn}")
+    except Exception as e:
+        print(f"⚠️ WO FT-completed to main group failed: {e}")
     if slot:
         st["done"].append(slot)
     warning_state["_wo_reminded"] = st
@@ -1317,6 +1370,7 @@ def run_hourly(client, task_chat_ids, team_chat_mapping, warning_state, today, n
             asked_today.update(k for _, _, k in info["items"])
             warning_state.setdefault("_dm_pending", {})[handle] = {
                 "date": day, "name": info["name"], "last_id": getattr(sent, "id", 0) or 0,
+                "ask_id": getattr(sent, "id", 0) or 0, "bot_ids": [getattr(sent, "id", 0) or 0], "manual": False,
                 "items": [{"team": t, "task": r["task"], "site": r["site"], "site_staff": r.get("site_staff", "")} for t, r, _ in info["items"]]}
             print(f"✉️ DM → {handle}: {len(info['items'])} Site")
         except Exception as e:
@@ -2175,6 +2229,8 @@ def main():
                                 continue
                             if _dkey in _ad["keys"]:
                                 _ad["keys"].remove(_dkey)                   # មានការងារថ្មីមិនទាន់ធ្វើ → ចាប់ផ្តើមផ្ញើវិញ
+                        if not is_scheduled:
+                            continue      # ល្ងាច៖ មិនផ្ញើតារាងធីមម្នាក់ៗទេ ផ្ញើតែតារាងសង្ខេបសរុបធីម (ខាងក្រោម)
                         styled_detail = None
                         if styled_detail is None:
                             styled_detail = style_pending_table(df_single_team, f"{task_title} ({team})" + ("" if is_scheduled else " — All data"))
@@ -2244,7 +2300,7 @@ def main():
                             cap = f"{task_title} — ✅ Approved គ្រប់ទាំងអស់ហើយ (គ្រប់ធីម)"
                         ok_sent = False
                         for chat_id in chat_ids:
-                            if can_reach(chat_id) and send_with_caption(client, chat_id, sum_img, cap):
+                            if can_reach(chat_id) and send_title_then_image(client, chat_id, sum_img, cap):
                                 info["sent"] += 1; ok_sent = True
                             else:
                                 info["failed"] += 1
