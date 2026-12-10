@@ -41,6 +41,11 @@ def _bong(team):
     return "" if team in NO_BONG_TEAMS else "បង "
 
 
+# សារជូនដំណឹងប្រជុំ (កែអត្ថបទនៅទីនេះ) — ផ្ញើដោយ Run workflow ហើយវាយ meeting ក្នុងប្រអប់ announce
+MEETING_NOTICE = ("Dear all bong Team leader and staff OM tomorrow have meeting with Vice chief on 08:00AM. "
+                  "So please join Google meet bong @Vanny9 @Chanthan_team2 @Au_chhaira @CHHORN_KIMCHHEANG  "
+                  "@Mutchanthy @Borin_Team06 @GISCHA_SAMSOPHAL")
+
 TEAM_TELEGRAM_MENTIONS = {
     "CHA-T01": "@an_vanny9",
     "CHA-T02": "@Chanthan_team2",
@@ -1143,19 +1148,21 @@ def collect_wo_open(task_codes):
             for _, r in df.iterrows():
                 _sv = str(r.get(_qc, "")).strip().upper()
                 if _sv:
-                    ser_map[_sv] = (r["Team"], bool(r["_ok"]), _clean(r.get("Name staff", "")) if "Name staff" in df.columns else "")
+                    ser_map[_sv] = (r["Team"], bool(r["_ok"]), _clean(r.get("Name staff", "")) if "Name staff" in df.columns else "", _clean(r.get("Site name", "")).upper())
         for _, w in sub.iterrows():
             if str(w["_site"]).startswith("CHA_SOS"):
                 _m = re.search(r"\([A-Za-z]\d+\.\d+\)\s*(\S+)", str(w.get("WO Name", "")))
                 _sr = ser_map.get(_m.group(1).upper()) if _m else None
                 if not _sr or not _sr[1]:
                     continue                     # ម៉ាស៊ីននេះមិនទាន់ Approved (ឬរកមិនឃើញ) → មិនរំលឹក
-                hit = (_sr[0], site_staff.get(w["_site"]) or _sr[2])
+                hit = (_sr[0], site_staff.get(_sr[3]) or site_staff.get(w["_site"]) or _sr[2])
+                real_site = _sr[3]               # ឈ្មោះ Site ពិតដែលបុគ្គលិកកាន់ (មិនមែនកូដក្លែង CHA_SOS_TEAMxx ក្នុង WO)
             else:
                 hit = info.get(w["_site"])
+                real_site = ""
             if not hit:
                 continue
-            out[hit[0]].append({"task": code, "site": _clean(w.get("7 Code", "")).upper(), "wo": _clean(w.get("WO code", "")),
+            out[hit[0]].append({"task": code, "site": real_site or _clean(w.get("7 Code", "")).upper(), "wo": _clean(w.get("WO code", "")),
                                 "status": _clean(w.get(stcol, "")), "ft": _clean(w.get("FT", "")), "site_staff": hit[1],
                                 "ft_done": _clean(w.get("WO Status", "")).casefold() == "ft completed"})   # FT ធ្វើរួច → ផ្ញើសរុបចូល Group មេ
     return out
@@ -2060,6 +2067,8 @@ def main():
         warning_state["_plan"] = {k: v for k, v in warning_state["_plan"].items() if k == _k}
 
     announce = (os.environ.get("ANNOUNCE") or "").strip()
+    if announce.lower() in ("meeting", "ប្រជុំ"):   # វាយ "meeting" ក្នុងប្រអប់ announce → ផ្ញើសារជូនដំណឹងប្រជុំខាងលើ
+        announce = MEETING_NOTICE
     if announce:   # ចុច Run workflow ហើយបំពេញប្រអប់ "announce" → ផ្ញើតែសារនេះចូល Main Group រួចបញ្ចប់ (មិនផ្ញើរបាយការណ៍)
         with TelegramClient(StringSession(session_str), api_id, api_hash) as client:
             try:
@@ -2504,7 +2513,9 @@ def main():
                         left = team_left.get(team) or {}
                         if left:
                             cap.append(f"• {team}: " + ", ".join(f"{k} ({v})" for k, v in sorted(left.items())))
-                    send_with_caption(client, MAIN_GROUP_ID, mimg, "\n".join(cap)[:1000])
+                    send_title_then_image(client, MAIN_GROUP_ID, mimg, cap[0])
+                    if len(cap) > 1:   # បញ្ជីការងារនៅសល់ វែងលើស 1000 តួអក្សរ (Caption កំណត់) → ផ្ញើជាសារអក្សរដាច់ដោយឡែក ឱ្យគ្រប់ទាំង ៧ ធីម
+                        _send_long(client, MAIN_GROUP_ID, "\n".join(cap[1:]))
                 except Exception as e:
                     print(f"⚠️ Meeting report failed: {e}")
                 warning_state["_sun_report"] = today.isoformat()
