@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import os
+import random
 import re
 import time
 
@@ -553,6 +554,21 @@ def current_week_team_progress(items, week_number):
     return target, result, percent
 
 
+def tasks_without_result(items, week_number):
+    """Task ដែលមាន Target សប្តាហ៍នេះ តែ Result = 0 → [(task, target)] (ដាក់ក្នុងកិច្ចប្រជុំ)"""
+    out = []
+    for item in items:
+        plan = (item.get("Plan") or {}).get(min(week_number, DEFAULT_WEEKS))
+        if plan:
+            t, r = plan
+        else:
+            data = (item.get("Stats") or {}).get(week_number)
+            t, r = (data["Target"], data["Result"]) if data else (0, 0)
+        if t and not r:
+            out.append((item["Task"], t))
+    return out
+
+
 WARNING_TEMPLATE = os.environ.get("WARNING_TEMPLATE", "warning_template.docx")
 
 
@@ -1099,6 +1115,12 @@ def process_dm_replies(client, team_chat_mapping, warning_state, today):
     warning_state["_dm_pending"] = pending
 
 
+def task_from_wo_name(name):
+    """ឈ្មោះ WO ដូច 'VTC-GIS-ELE-K1-2026_12: …' ឬ '… (K4.12) …' → 'K1' / 'K4'"""
+    m = re.search(r"ELE-([A-Za-z]\d{1,2})-", str(name)) or re.search(r"\(([A-Za-z]\d{1,2})\.\d+\)", str(name))
+    return m.group(1).upper() if m else ""
+
+
 def collect_wo_open(task_codes):
     """Site ដែល Approved ហើយ តែ WO (Tab CHA) មិនទាន់ Close → {team: [ {task, site, wo, status, ft, site_staff} ]}"""
     out = {t: [] for t in VALID_TEAMS}
@@ -1114,6 +1136,9 @@ def collect_wo_open(task_codes):
     stcol = "Check status close WO" if "Check status close WO" in wo.columns else "WO Status"
     wo = wo.copy()
     wo["_task"] = wo["Group task"].astype(str).str.strip().str.upper()
+    if "WO Name" in wo.columns:   # Group task ទទេ/មិនស្គាល់ (ឧ. K1, K4, K5) → ទាញកូដពីឈ្មោះ WO "VTC-GIS-ELE-K1-…" ឬ "(K1.12)"
+        _bad = wo["_task"].isin(["", "NAN", "#N/A", "#REF!", "N/A", "-"])
+        wo.loc[_bad, "_task"] = wo.loc[_bad, "WO Name"].astype(str).map(task_from_wo_name)
     wo["_site"] = wo["7 Code"].astype(str).map(_ns)
     wo["_st"] = wo[stcol].astype(str).str.strip().str.casefold()
     wo = wo[(wo["_site"] != "") & (wo["_site"] != "NAN") & ~wo["_st"].isin(["closed", "close", "close over", "closed over", "over", "nan", ""])]
@@ -1413,6 +1438,10 @@ def run_hourly(client, task_chat_ids, team_chat_mapping, warning_state, today, n
         run_late_reminders(client, task_chat_ids, team_chat_mapping, warning_state, today, now)   # ៦. ចាប់ពីថ្ងៃទី 25 ការងារមិនទាន់ធ្វើ
     except Exception as e:
         print(f"⚠️ Late reminder error: {e}")
+    try:
+        run_topic_hourly(client, task_chat_ids, data, warning_state, today)   # ៧. Report តាម Topic (1 Tab ការងារ = 1 Topic)
+    except Exception as e:
+        print(f"⚠️ Topic hourly error: {e}")
     asked["keys"] = sorted(asked_today)
     warning_state["_asked"] = asked
     warning_state["_reported"] = rep
@@ -1683,7 +1712,16 @@ _SITE_EXPECTED_BY_NUM = {_site_num(k): v for k, v in SITE_EXPECTED_BATTERY.items
 
 
 # ឈ្មោះ Site ក្នុង Form ដែលត្រូវកែ (ទទេ = មិនកែ) ឧ. {"CHA999": "CHA123"}
-BATTERY_SITE_ALIAS = {}
+BATTERY_SITE_ALIAS = {"CHA103": "CHA007", "CHA004": "CHA287"}   # ធីមសរសេរក្នុង Form ខុស → Site ពិត (CHA0103→CHA0007, CHA0004→CHA0287)
+_ALIAS_NUM = {}
+
+
+def _done_num(code):
+    """លេខ Site ដែលធីមរាយការណ៍ (អនុវត្តការកែឈ្មោះ Site ខុស ទោះជាជួរចាស់ក្នុង Sheet ក៏ដោយ)"""
+    n = _site_num(code)
+    if not _ALIAS_NUM:
+        _ALIAS_NUM.update({_site_num(k): _site_num(v) for k, v in BATTERY_SITE_ALIAS.items()})
+    return _ALIAS_NUM.get(n, n)
 
 
 def norm_site(v):
@@ -1827,7 +1865,7 @@ def send_battery_report(client, ws):
     for r in rows:
         if len(r) < 13 or not r[4]:
             continue
-        n = _site_num(r[4])
+        n = _done_num(r[4])
         done[n] = (int(float(r[14])) if len(r) > 14 and r[14] else None, r[11], r[12])
     plan = {_site_num(k): v for k, v in SITE_EXPECTED_BATTERY.items()}
     extra = sorted(f"CHA{n:03d}" for n in done if n not in plan)   # Site ក្រៅផែនការ
@@ -1861,7 +1899,7 @@ def send_battery_report(client, ws):
     info = {}
     for r in rows:
         if len(r) >= 13 and r[4]:
-            info[_site_num(r[4])] = r
+            info[_done_num(r[4])] = r
     drows = []
     for t in VALID_TEAMS:
         for n, v in sorted((n, v) for n, v in plan.items() if v[0] == t):
@@ -1898,7 +1936,7 @@ def send_battery_report(client, ws):
 
 
 def battery_pending_by_team(ws):
-    done = {_site_num(r[4]) for r in ws.get_all_values()[1:] if len(r) > 4 and r[4]}
+    done = {_done_num(r[4]) for r in ws.get_all_values()[1:] if len(r) > 4 and r[4]}
     out = {}
     for t in VALID_TEAMS:
         left = sorted(n for n, v in _SITE_EXPECTED_BY_NUM.items() if v[0] == t and n not in done)
@@ -2005,6 +2043,131 @@ def run_battery_request(client, report=True):
 
 
 
+# ===== Group មាន Topics: 1 Tab ការងារ (A1, A2 … K5) = 1 Topic =====
+# បើក៖ ដាក់ Secret/Variable TOPIC_GROUP_ID = Chat ID Group (-100xxxxxxxxxx)។ គ្មាន → ដំណើរការដូចដើម។
+# Bot រក Topic តាមឈ្មោះដែលចាប់ផ្តើមដោយកូដ Task ឧ. "A1.Implement big plan…" → A1 (មិនបាច់ដឹង Topic ID)
+TOPIC_GROUP_ID = int(os.environ.get("TOPIC_GROUP_ID") or "0")
+TOPIC_GROUP_NAME = os.environ.get("TOPIC_GROUP_NAME") or "Report Power CHA"   # គ្មាន ID → រក Group តាមឈ្មោះ
+TOPIC_AUTO_CREATE = (os.environ.get("TOPIC_AUTO_CREATE") or "").strip().lower() in ("1", "true", "yes")   # បង្កើត Topic ដែលខ្វះ
+TOPIC_CODE_RE = re.compile(r"^\s*([A-Za-z]\d{1,2})\s*[.\-:\s]")
+
+
+class TopicDest(int):
+    """Chat ID របស់ Group + Topic ID។ ប្រើជា int ធម្មតាបាន ហើយ send_message/send_file ចូល Topic ដោយស្វ័យប្រវត្តិ"""
+    topic = None
+
+    def __new__(cls, chat_id, topic_id):
+        o = super().__new__(cls, chat_id)
+        o.topic = topic_id
+        return o
+
+
+def _wrap_topic_sends(client):
+    if getattr(client, "_topic_wrapped", False):
+        return
+    for name in ("send_message", "send_file"):
+        def make(orig):
+            def wrapped(entity, *a, **kw):
+                t = getattr(entity, "topic", None)
+                if t and t != 1 and "reply_to" not in kw:   # Topic 1 = General (មិនបាច់ reply_to)
+                    kw["reply_to"] = t
+                return orig(entity, *a, **kw)
+            return wrapped
+        setattr(client, name, make(getattr(client, name)))
+    client._topic_wrapped = True
+
+
+def _topic_code(title):
+    m = TOPIC_CODE_RE.match(title or "")
+    return m.group(1).upper() if m else None
+
+
+def prepare_topics(client, task_chat_ids):
+    """ប្តូរគោលដៅ Task ដែលមាន Topic ក្នុង Group ថ្មី ទៅ Topic នោះ (កែ task_chat_ids ដោយផ្ទាល់)។ Task គ្មាន Topic រក្សាគោលដៅដើម"""
+    _wrap_topic_sends(client)
+    gid = TOPIC_GROUP_ID
+    if not gid and TOPIC_GROUP_NAME:
+        try:
+            for d in client.iter_dialogs():
+                if getattr(d, "is_group", False) and (d.name or "").strip().casefold() == TOPIC_GROUP_NAME.strip().casefold():
+                    gid = d.id
+                    break
+        except Exception as e:
+            print(f"⚠️ Topic group lookup failed: {e}")
+    if not gid:
+        return {}
+    try:
+        from telethon.tl.functions.messages import GetForumTopicsRequest, CreateForumTopicRequest
+        peer = client.get_input_entity(gid)
+        res = client(GetForumTopicsRequest(peer=peer, offset_date=None, offset_id=0, offset_topic=0, limit=100))
+        topics = {}
+        for t in res.topics:
+            code = _topic_code(getattr(t, "title", ""))
+            if code and code not in topics:
+                topics[code] = t.id
+        if TOPIC_AUTO_CREATE:
+            for code in sorted(task_chat_ids):
+                key = str(code).strip().upper()
+                if key in topics:
+                    continue
+                title = f"{key}.{get_task_title_from_sheet(code)}"[:120]
+                try:
+                    up = client(CreateForumTopicRequest(peer=peer, title=title, random_id=random.randrange(1, 2**62)))
+                    tid = next((u.message.id for u in getattr(up, "updates", []) if getattr(getattr(u, "message", None), "id", None)), None)
+                    if tid:
+                        topics[key] = tid
+                        print(f"🆕 Topic created: {title} → {tid}")
+                    time.sleep(2)
+                except Exception as e:
+                    print(f"⚠️ Create topic {key} failed: {e}")
+        moved = 0
+        for code in list(task_chat_ids):
+            tid = topics.get(str(code).strip().upper())
+            if tid:
+                task_chat_ids[code] = [TopicDest(gid, tid)]
+                moved += 1
+        print(f"🧵 Topics: {len(topics)} ក្នុង Group, ប្តូរគោលដៅ {moved} Task")
+        return topics
+    except Exception as e:
+        print(f"⚠️ Topic setup failed ({e}) — ប្រើគោលដៅដើម")
+        return {}
+
+
+def run_topic_hourly(client, task_chat_ids, data, warning_state, today):
+    """រាល់ម៉ោង: Site Not Approved + មូលហេតុ ក្នុង Topic របស់ការងារនោះ (ផ្ញើតែពេលមានការប្រែប្រួល ដើម្បីកុំស្ទួន)"""
+    state = warning_state.get("_topic_hash", {})
+    if state.get("date") != today.isoformat():
+        state = {"date": today.isoformat()}
+    for code, dests in sorted(task_chat_ids.items()):
+        dest = [d for d in dests if isinstance(d, TopicDest)]
+        if not dest:
+            continue
+        rows = [(t, r) for t in VALID_TEAMS for r in (data.get(t) or []) if r["task"] == code]
+        sig = "|".join(sorted(f"{t}:{r['site']}:{r['reason']}" for t, r in rows))
+        if sig == state.get(code, ""):
+            continue
+        if not rows:
+            text = f"✅ {code}: គ្មាន Site Not Approved ទេ"
+        else:
+            lines = [f"⛔ {code}: Site មិនទាន់ Approved ({len(rows)})"]
+            for t in VALID_TEAMS:
+                trs = [r for tt, r in rows if tt == t]
+                if not trs:
+                    continue
+                lines.append(f"\n{t} ({TEAM_LEADERS.get(t, t)})")
+                for r in trs:
+                    why = _tidy_reason(r["reason"])[:200] if r["reason"] else "មិនទាន់មានមូលហេតុ"
+                    lines.append(f"• {r['site']} — {why}")
+            text = "\n".join(lines)
+        try:
+            for d in dest:
+                _send_long(client, d, text)
+            state[code] = sig
+        except Exception as e:
+            print(f"⚠️ Topic report {code} failed: {e}")
+    warning_state["_topic_hash"] = state
+
+
 def main():
     api_id_raw = os.environ.get("TELEGRAM_API_ID")
     api_hash = os.environ.get("TELEGRAM_API_HASH")
@@ -2108,6 +2271,7 @@ def main():
                 client.get_dialogs()
             except Exception as e:
                 print(f"⚠️ get_dialogs failed: {e}")
+            prepare_topics(client, task_chat_ids)
             run_late_reminders(client, task_chat_ids, team_chat_mapping, warning_state, today, now)
         return
 
@@ -2120,6 +2284,7 @@ def main():
                 client.get_dialogs()
             except Exception as e:
                 print(f"⚠️ get_dialogs failed: {e}")
+            prepare_topics(client, task_chat_ids)
             run_hourly(client, task_chat_ids, team_chat_mapping, warning_state, today, now)
             try:
                 run_battery_request(client, report=False)   # ចាប់ Form Battery ចូល Sheet រាល់ម៉ោង (មិនផ្ញើ Report)
@@ -2171,6 +2336,7 @@ def main():
             client.get_dialogs()
         except Exception as e:
             print(f"⚠️ get_dialogs failed: {e}")
+        prepare_topics(client, task_chat_ids)
         reachable = {}
         def can_reach(cid):
             if cid not in reachable:
@@ -2487,7 +2653,7 @@ def main():
                     lines = [f"📌 សរុបសប្តាហ៍ទី {min(current_week, DEFAULT_WEEKS)} — ធីមដែលធ្វើក្រោម {WARNING_THRESHOLD}%",
                              "សូមត្រៀមពន្យល់មូលហេតុ និងវិធានការកែលម្អ ក្នុងកិច្ចប្រជុំថ្ងៃច័ន្ទ៖"]
                     for team, result, target, percent in low:
-                        lines.append(f"• {team} {TEAM_TELEGRAM_MENTIONS.get(team, '')} ({TEAM_LEADERS[team]}): {result}/{target} ({percent}%)")
+                        lines.append(f"• {team} {_bong(team)}{TEAM_TELEGRAM_MENTIONS.get(team, '')} ({TEAM_LEADERS[team]}): {result}/{target} ({percent}%)")
                     _txt = "\n".join(lines)
                     client.send_message(MAIN_GROUP_ID, _txt, parse_mode=None)
                 # របាយការណ៍ប្រជុំប្រចាំសប្តាហ៍ (តារាងរូបភាព + ការងារនៅសល់) — ផ្ញើរាល់សប្តាហ៍ចូល Main Group
@@ -2514,6 +2680,14 @@ def main():
                         if left:
                             cap.append(f"• {team}: " + ", ".join(f"{k} ({v})" for k, v in sorted(left.items())))
                     send_title_then_image(client, MAIN_GROUP_ID, mimg, cap[0])
+                    # ធីមដែលមាន Task គ្មាន Result សប្តាហ៍នេះ → ដាក់ក្នុងកិច្ចប្រជុំ
+                    nores = []
+                    for team in VALID_TEAMS:
+                        _nr = tasks_without_result(team_rows.get(team, []), current_week)
+                        if _nr:
+                            nores.append(f"• {team} {_bong(team)}{TEAM_TELEGRAM_MENTIONS.get(team, '')} ({TEAM_LEADERS[team]}): " + ", ".join(f"{k} (Target {t})" for k, t in _nr))
+                    if nores:
+                        _send_long(client, MAIN_GROUP_ID, "\n".join([f"⛔ ការងារដែលគ្មាន Result សប្តាហ៍ទី {wk} — ត្រូវពន្យល់ក្នុងកិច្ចប្រជុំថ្ងៃច័ន្ទ៖"] + nores))
                     if len(cap) > 1:   # បញ្ជីការងារនៅសល់ វែងលើស 1000 តួអក្សរ (Caption កំណត់) → ផ្ញើជាសារអក្សរដាច់ដោយឡែក ឱ្យគ្រប់ទាំង ៧ ធីម
                         _send_long(client, MAIN_GROUP_ID, "\n".join(cap[1:]))
                 except Exception as e:
