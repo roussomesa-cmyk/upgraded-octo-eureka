@@ -1118,7 +1118,10 @@ def process_dm_replies(client, team_chat_mapping, warning_state, today):
 def task_from_wo_name(name):
     """ឈ្មោះ WO ដូច 'VTC-GIS-ELE-K1-2026_12: …' ឬ '… (K4.12) …' → 'K1' / 'K4'"""
     m = re.search(r"ELE-([A-Za-z]\d{1,2})-", str(name)) or re.search(r"\(([A-Za-z]\d{1,2})\.\d+\)", str(name))
-    return m.group(1).upper() if m else ""
+    if m:
+        return m.group(1).upper()
+    m = re.search(r"ELE-KPI(\d{1,2})-", str(name))      # WO ជាក់លាក់តាម Site របស់ K4 ដាក់ឈ្មោះ "…ELE-KPI4-2026_12: Solve problem KPI DC disconnect at XXX0000_DC1"
+    return f"K{m.group(1)}" if m else ""
 
 
 def collect_wo_open(task_codes):
@@ -2395,7 +2398,42 @@ def main():
                     _ad = {"month": get_start_date(today).isoformat(), "keys": []}   # ខែថ្មី = ចាប់ផ្តើមកត់ត្រាថ្មី
                 warning_state["_all_done_sent"] = _ad
                 newly_done = []
+                # ព្រឹក (ស្វ័យប្រវត្តិ)៖ ផ្ញើ 1 រូប + 1 សារ ក្នុងមួយ Task (គ្រប់ធីមក្នុងតារាងតែមួយ) ជំនួស 1 រូបម្នាក់ៗ
+                # A2 ឬតារាងវែង (> COMBINE_MAX_ROWS ជួរ) នៅផ្ញើដាច់តាមធីមដូចដើម
+                combined_done = False
+                _is_a2 = str(task_code).strip().upper() == "A2"
+                _max_rows = int(os.environ.get("COMBINE_MAX_ROWS") or "40")
+                if is_scheduled and not _is_a2 and 0 < len(df_detail) <= _max_rows and chat_ids:
+                    try:
+                        _all_img = f"detail_{task_code}_all.png"
+                        dfi.export(style_pending_table(df_detail.sort_values("Team", kind="stable").copy(), f"{task_title} — មិនទាន់ធ្វើ").hide(axis="index"), _all_img, max_rows=-1)
+                        _parts, _body = [], []
+                        for _t in VALID_TEAMS:
+                            _dt = df_detail[df_detail["Team"] == _t]
+                            if _dt.empty:
+                                continue
+                            _parts.append(f"{_t} ({len(_dt)})")
+                            _txt = build_pending_list_text(_dt, _t, task_title, show_serial=False)
+                            if _txt:
+                                _body.append(_txt)
+                        _cap = f"⛔ {task_title} — នៅសល់ {len(df_detail)} Site{(' - ' + shift_name) if shift_name else ''}\n" + ", ".join(_parts)
+                        if _body:
+                            _cap += "\n\n" + "\n".join(_body)
+                        _ok_any = False
+                        for chat_id in chat_ids:
+                            if can_reach(chat_id) and send_with_caption(client, chat_id, _all_img, _cap):
+                                info["sent"] += 1
+                                _ok_any = True
+                            else:
+                                info["failed"] += 1
+                        if os.path.exists(_all_img):
+                            os.remove(_all_img)
+                        combined_done = _ok_any
+                    except Exception as e:
+                        print(f"⚠️ Combined table {task_code} failed ({e}) — ប្រើផ្ញើតាមធីមវិញ")
                 for team in VALID_TEAMS:
+                    if combined_done:
+                        break
                     df_single_team = df_detail[df_detail["Team"] == team].copy()
                     if not df_single_team.empty:
                         # ល្ងាច (All data)៖ អក្សរក្រោមរូបចាប់តែ Site មិនទាន់ Approved; ធីមដែល Approved គ្រប់ ផ្ញើតែម្តងគត់
