@@ -2327,6 +2327,14 @@ def main():
     site_team = {}       # {(task, site): team} សម្រាប់ Report សរុបខែ (WO ក្នុងធីម)
     site_open = []       # [(team, task, site)] Site មិនទាន់ Approved
 
+    # តារាងសង្ខេបល្ងាចតាម Task: ល្ងាចស្វ័យប្រវត្តិផ្ញើ 3 ថ្ងៃម្តង (ដំណើរការដោយដៃ ឬ FORCE_RESEND = ផ្ញើភ្លាម)
+    auto_evening = os.environ.get("EVENT_ACTION") == "daily-report-evening"
+    EVENING_EVERY_DAYS = int(os.environ.get("EVENING_EVERY_DAYS") or "3")
+    _el = warning_state.get("_evening_last")
+    evening_sum_due = (not auto_evening or os.environ.get("FORCE_RESEND") == "1" or not _el
+                       or (today - date.fromisoformat(_el)).days >= EVENING_EVERY_DAYS)
+    if auto_evening and not evening_sum_due:
+        print(f"ℹ️ Evening per-task summary: last sent {_el} — ផ្ញើរៀងរាល់ {EVENING_EVERY_DAYS} ថ្ងៃ (រំលងថ្ងៃនេះ)")
     delivery = {}        # code -> {"groups": [...], "sent": n, "failed": n, "no_rows": bool, "fetch_failed": bool}
     unmapped_with_rows = []
 
@@ -2454,7 +2462,15 @@ def main():
                             except Exception as e:
                                 print(f"⚠️ A2 generator table failed ({team}): {e}")
 
-                if not is_scheduled and not df_detail.empty:
+                _tasks_done = _ad.setdefault("tasks", [])    # Task ដែល Approved គ្រប់ ហើយបានប្រកាសម្តងរួច → ឈប់ផ្ញើ
+                _task_all_ok = (not df_detail.empty and "Result" in df_detail.columns and
+                                bool((df_detail["Result"].astype(str).str.strip().str.lower() == "approved").all()))
+                if not _task_all_ok and task_code in _tasks_done:
+                    _tasks_done.remove(task_code)                 # មានការងារថ្មីមិនទាន់ធ្វើ → ចាប់ផ្តើមផ្ញើវិញ
+                _skip_done = _task_all_ok and task_code in _tasks_done and os.environ.get("FORCE_RESEND") != "1" and auto_evening
+                if _skip_done:
+                    print(f"ℹ️ {task_code}: Approved គ្រប់ហើយ (បានប្រកាសរួច) — ឈប់ផ្ញើ")
+                if not is_scheduled and not df_detail.empty and evening_sum_due and not _skip_done:
                     # តារាងសង្ខេបតាមធីម (ដូចគំរូ B10) — ផ្ញើគ្រប់ការងារទាំងអស់រាល់ល្ងាច
                     try:
                         sum_img = f"summary_{task_code}.png"
@@ -2479,6 +2495,8 @@ def main():
                                 info["sent"] += 1; ok_sent = True
                             else:
                                 info["failed"] += 1
+                        if ok_sent and not _rem and task_code not in _tasks_done:
+                            _tasks_done.append(task_code)        # ប្រកាស "Approved គ្រប់" ម្តងគត់ រួចឈប់
                         if ok_sent:
                             for _t, _k in newly_done:
                                 if _k not in _ad["keys"]:
@@ -2557,6 +2575,8 @@ def main():
             items = team_rows.get(team, [])
             team_chat_id = team_chat_mapping.get(team)  # យក Chat ID ផ្ទាល់ខ្លួនរបស់ Team ពី Column A & B
 
+            if auto_evening and not evening_sum_due:
+                continue                      # ល្ងាចស្វ័យប្រវត្តិ៖ Weekly Report ធីមក៏ផ្ញើ 3 ថ្ងៃម្តងដែរ
             if not items or not team_chat_id:
                 print(f"⚠️ Missing data or chat ID for {team} — skipped weekly report.")
                 continue
@@ -2730,6 +2750,8 @@ def main():
     except Exception as e:
         print(f"⚠️ Month report failed: {e}")
 
+    if auto_evening and evening_sum_due:
+        warning_state["_evening_last"] = today.isoformat()      # ល្ងាចបានផ្ញើតារាងសង្ខេបតាម Task → ចាំ 3 ថ្ងៃទៀត
     if is_scheduled:
         warning_state["_last_run"] = today.isoformat()
     save_warning_state(warning_state)
