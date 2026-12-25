@@ -2085,9 +2085,47 @@ def _topic_code(title):
     return m.group(1).upper() if m else None
 
 
+# ឈ្មោះ Group ពិតរបស់ Task — បើ ID ក្នុង Sheet ចាស់/ខុស (ឧ. Group ក្លាយជា Supergroup ID ប្តូរ) Bot រក Group តាមឈ្មោះដោយខ្លួនឯង
+CHAT_NAME_MAP = {"K1": "CHA_ KPI High temperature"}
+try:
+    CHAT_NAME_MAP.update(json.loads(os.environ.get("CHAT_NAME_MAP", "") or "{}"))
+except Exception:
+    pass
+
+
+def _norm_chat_name(n):
+    return re.sub(r"\s+", " ", str(n or "")).strip().casefold()
+
+
+def resolve_chats_by_name(client, task_chat_ids):
+    """Task ណាមានឈ្មោះក្នុង CHAT_NAME_MAP ហើយ ID ក្នុង Sheet ខុសពី Group ពិត → ប្តូរទៅ ID ពិត (រកតាមឈ្មោះ)"""
+    if not CHAT_NAME_MAP:
+        return
+    try:
+        by_name = {}
+        for d in client.iter_dialogs():
+            if getattr(d, "is_group", False) or getattr(d, "is_channel", False):
+                by_name.setdefault(_norm_chat_name(d.name), d.id)
+    except Exception as e:
+        print(f"⚠️ chat-name lookup failed: {e}")
+        return
+    for code, name in CHAT_NAME_MAP.items():
+        if code not in task_chat_ids:
+            continue
+        real = by_name.get(_norm_chat_name(name))
+        if real is None:
+            print(f"⚠️ រក Group '{name}' ({code}) មិនឃើញក្នុង Dialogs")
+            continue
+        cur = [int(x) for x in task_chat_ids[code]]
+        if cur != [real]:
+            print(f"🔁 {code}: ប្តូរ Chat ID {cur} → {real} (តាមឈ្មោះ '{name}')")
+            task_chat_ids[code] = [real]
+
+
 def prepare_topics(client, task_chat_ids):
     """ប្តូរគោលដៅ Task ដែលមាន Topic ក្នុង Group ថ្មី ទៅ Topic នោះ (កែ task_chat_ids ដោយផ្ទាល់)។ Task គ្មាន Topic រក្សាគោលដៅដើម"""
     _wrap_topic_sends(client)
+    resolve_chats_by_name(client, task_chat_ids)
     gid = TOPIC_GROUP_ID
     if not gid and TOPIC_GROUP_NAME:
         try:
